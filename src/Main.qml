@@ -27,8 +27,13 @@ ApplicationWindow {
     // canvas a good deal larger, as in half of a screen.
     readonly property real panelWidth: showCode ? Math.max(360, Math.min(620, width * 0.4)) : 268
     readonly property real panelHeight: showCode ? 220 : 190
-    readonly property real roomAcross: width - 56
-    readonly property real roomDown: height - 52 - 132
+    // The shapes stand in as many columns as they need to stay readable.
+    readonly property int shelves: Math.max(1, Math.min(3, Math.ceil(tools.length / Math.max(1, Math.floor((roomDown - 4) / 26)))))
+    readonly property real shelfWidth: 12 + 44 * shelves
+    readonly property real roomAcross: width - shelfWidth
+    // The canvas needs the height of a low window more than the steps do.
+    readonly property real timelineHeight: Math.max(84, Math.min(132, height * 0.2))
+    readonly property real roomDown: height - 52 - timelineHeight
     readonly property bool stacked: Math.min(roomAcross, (roomDown - panelHeight) * 16 / 9) > 1.15 * Math.min(roomAcross - panelWidth, roomDown * 16 / 9)
 
     // Single keys belong to a text field while it has the keyboard, and to a
@@ -61,10 +66,10 @@ ApplicationWindow {
                 Qt.callLater(inspector.editText)
             return
         }
-        // Under the mouse when it is over the canvas, else where there is room.
+        // Under the mouse when it is over the canvas and there is room, else
+        // where there is.
         if (pointer.hovered) {
-            const at = stage.toScene(pointer.point.position)
-            backend.addObject(kind, Qt.point(Math.max(-7, Math.min(7, at.x)), Math.max(-3.9, Math.min(3.9, at.y))))
+            backend.addNear(kind, stage.toScene(pointer.point.position))
         } else {
             backend.addInSpace(kind)
         }
@@ -83,6 +88,12 @@ ApplicationWindow {
         if (showFilm)
             film.item.stop()
         showFilm = false
+    }
+    // Going to a time takes the film there, too.
+    function go(action) {
+        action()
+        if (showFilm)
+            film.item.seek(backend.time)
     }
     function preview() {
         if (!backend.manim.installed)
@@ -125,6 +136,8 @@ ApplicationWindow {
     Connections {
         target: backend
         function onSaid(message) { toast.show(message) }
+        // What it said no to is put right, and the film is of an older scene.
+        function onSceneChanged() { toast.opacity = 0; win.closeFilm() }
         function onSaved() { win.goOn() }
         function onSaveDismissed() { win.afterwards = null }
         function onFileChanged() { if (backend.conflict && !conflict.opened) conflict.open() }
@@ -132,6 +145,8 @@ ApplicationWindow {
     Connections {
         target: backend.manim
         function onPreviewReady(path) {
+            if (backend.playing)
+                backend.togglePlaying()
             film.active = true
             film.item.start("file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F"))
             win.showFilm = true
@@ -178,13 +193,13 @@ ApplicationWindow {
     Shortcut { sequence: "["; enabled: win.keys; onActivated: backend.moveStep(-1) }
     Shortcut { sequence: "]"; enabled: win.keys; onActivated: backend.moveStep(1) }
     Shortcut { sequence: "J"; enabled: win.keys; onActivated: backend.joinPrevious() }
-    Shortcut { sequence: "Home"; enabled: win.keys; onActivated: backend.time = 0 }
-    Shortcut { sequence: "End"; enabled: win.keys; onActivated: backend.time = backend.duration }
-    Shortcut { sequence: "PgUp"; enabled: win.keys; onActivated: backend.jump(-1) }
-    Shortcut { sequence: "PgDown"; enabled: win.keys; onActivated: backend.jump(1) }
+    Shortcut { sequence: "Home"; enabled: win.keys; onActivated: win.go(() => backend.time = 0) }
+    Shortcut { sequence: "End"; enabled: win.keys; onActivated: win.go(() => backend.time = backend.duration) }
+    Shortcut { sequence: "PgUp"; enabled: win.keys; onActivated: win.go(() => backend.jump(-1)) }
+    Shortcut { sequence: "PgDown"; enabled: win.keys; onActivated: win.go(() => backend.jump(1)) }
     // With an object selected the arrows move it; otherwise they step in time.
-    Shortcut { sequence: "Left"; enabled: win.keys; onActivated: backend.selected ? backend.nudge(-0.1, 0) : backend.jump(-1) }
-    Shortcut { sequence: "Right"; enabled: win.keys; onActivated: backend.selected ? backend.nudge(0.1, 0) : backend.jump(1) }
+    Shortcut { sequence: "Left"; enabled: win.keys; onActivated: backend.selected ? backend.nudge(-0.1, 0) : win.go(() => backend.jump(-1)) }
+    Shortcut { sequence: "Right"; enabled: win.keys; onActivated: backend.selected ? backend.nudge(0.1, 0) : win.go(() => backend.jump(1)) }
     Shortcut { sequence: "Up"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, 0.1) }
     Shortcut { sequence: "Down"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, -0.1) }
     // A whole unit at a time.
@@ -193,6 +208,8 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Up"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, 1) }
     Shortcut { sequence: "Shift+Down"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, -1) }
     Shortcut { sequence: "F"; enabled: win.keys; onActivated: backend.follow() }
+    Shortcut { sequence: "L"; enabled: win.keys; onActivated: backend.attach() }
+    Shortcut { sequence: "X"; enabled: win.keys; onActivated: backend.takeAway() }
     Shortcut { sequence: "N"; enabled: win.keys; onActivated: backend.startMove() }
     Shortcut { sequence: "Ctrl+D"; enabled: win.keys; onActivated: backend.duplicate() }
     Shortcut {
@@ -279,12 +296,15 @@ ApplicationWindow {
                     Layout.row: 0
                     Layout.column: 0
                     Layout.rowSpan: win.stacked ? 2 : 1
-                    Layout.preferredWidth: 56
+                    Layout.preferredWidth: win.shelfWidth
                     Layout.fillHeight: true
-                    Column {
+                    Grid {
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: 2
                         spacing: 4
+                        columns: win.shelves
+                        readonly property int across: Math.ceil(win.tools.length / columns)
+                        id: rack
                         Repeater {
                             model: win.tools
                             delegate: ActionButton {
@@ -292,7 +312,7 @@ ApplicationWindow {
                                 required property var modelData
                                 objectName: "tool-" + modelData.kind
                                 width: 40
-                                implicitHeight: Math.min(36, (shelf.height - 4 - 4 * win.tools.length) / win.tools.length)
+                                implicitHeight: Math.max(14, Math.min(36, (shelf.height - 4 - 4 * rack.across) / rack.across))
                                 height: implicitHeight
                                 leftPadding: 0
                                 rightPadding: 0
@@ -329,6 +349,9 @@ ApplicationWindow {
                             property point pressedAt
                             property point now
                             property bool moved: false
+                            // It alone was picked already, by an earlier click.
+                            property bool again: false
+                            property double tapped: 0
                             readonly property bool banding: pressed && moved && held === ""
                             onPressed: mouse => {
                                 stage.forceActiveFocus()
@@ -337,6 +360,8 @@ ApplicationWindow {
                                 // A drag takes what is picked, even from under
                                 // a line that crosses it.
                                 held = stage.objectAt(pressedAt, !(mouse.modifiers & Qt.ShiftModifier))
+                                again = held !== "" && backend.selection.length === 1 && backend.selected === held && Date.now() - tapped > 600
+                                tapped = Date.now()
                                 if (mouse.modifiers & Qt.ShiftModifier)
                                     backend.toggle(held)
                                 // One of several keeps them all, to drag together.
@@ -359,9 +384,10 @@ ApplicationWindow {
                             }
                             onReleased: mouse => {
                                 backend.endDrag()
-                                // A plain click picks the one on top, alone.
+                                // A plain click picks the one on top, alone,
+                                // and another click the one under it.
                                 if (!moved && held !== "" && !(mouse.modifiers & Qt.ShiftModifier))
-                                    backend.selected = stage.objectAt(pressedAt)
+                                    backend.selected = again ? stage.nextAt(pressedAt) : stage.objectAt(pressedAt)
                                 held = ""
                             }
                             onCanceled: { backend.endDrag(); held = "" }
@@ -399,6 +425,7 @@ ApplicationWindow {
                             id: marks
                             objectName: "marks"
                             anchors.fill: parent
+                            clip: true
                             visible: !win.showFilm && !backend.playing
                             readonly property var boxes: stage.boxes
                             readonly property var one: boxes.length === 1 && backend.selection.length === 1 ? backend.properties : ({})
@@ -472,6 +499,12 @@ ApplicationWindow {
                         height: stage.frame.height
                         source: "PreviewPlayer.qml"
                     }
+                    // The playhead goes along with the film.
+                    Connections {
+                        target: film.item
+                        enabled: win.showFilm
+                        function onTimeChanged() { if (film.item.playing) backend.time = film.item.time }
+                    }
 
                     // What is going on, along the top of the canvas.
                     Rectangle {
@@ -481,7 +514,12 @@ ApplicationWindow {
                             : win.showFilm ? qsTr("Manim's preview. Escape goes back.")
                             : backend.problem !== "" ? (backend.problemLine > 0 ? qsTr("Line %1: %2").arg(backend.problemLine).arg(backend.problem) : backend.problem)
                             : backend.codeSteps > 0 ? qsTr("%Ln steps only show in Manim's preview", "", backend.codeSteps) : ""
-                        visible: text !== ""
+                        visible: text !== "" && opacity > 0
+                        // Over the film only long enough to be read.
+                        opacity: win.showFilm && !backend.manim.running && !reading.running ? 0 : 1
+                        Behavior on opacity { NumberAnimation { duration: 300 } }
+                        Timer { id: reading; interval: 4000 }
+                        Connections { target: win; function onShowFilmChanged() { if (win.showFilm) reading.restart() } }
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: stage.frame.y + 10
                         width: Math.min(parent.width - 20, notice.implicitWidth + 24)
@@ -552,7 +590,7 @@ ApplicationWindow {
             // The transport and the timeline.
             Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 132
+                Layout.preferredHeight: win.timelineHeight
                 color: theme.background
                 Rectangle { width: parent.width; height: 1; color: Qt.alpha(theme.foreground, 0.12) }
                 RowLayout {
@@ -567,11 +605,11 @@ ApplicationWindow {
                         ActionButton {
                             objectName: "play"
                             Layout.fillWidth: true
-                            text: backend.playing ? qsTr("Pause") : qsTr("Play")
+                            text: (win.showFilm ? film.item.playing : backend.playing) ? qsTr("Pause") : qsTr("Play")
                             hint: qsTr("Space")
-                            onClicked: { win.closeFilm(); backend.togglePlaying() }
+                            onClicked: win.showFilm ? film.item.toggle() : backend.togglePlaying()
                         }
-                        ActionButton { Layout.fillWidth: true; leftPadding: 6; rightPadding: 6; text: qsTr("Add pause"); hint: "W"; onClicked: backend.addWait() }
+                        ActionButton { visible: win.timelineHeight > 118; Layout.fillWidth: true; leftPadding: 6; rightPadding: 6; text: qsTr("Add pause"); hint: "W"; onClicked: backend.addWait() }
                         Label {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter
@@ -583,6 +621,9 @@ ApplicationWindow {
                     }
                     TimelinePane {
                         objectName: "timeline"
+                        onReached: win.home()
+                        onTouched: win.closeFilm()
+                        onSought: win.go(() => {})
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                     }
@@ -630,6 +671,8 @@ ApplicationWindow {
         focus: true
         padding: 24
         onClosed: win.home()
+        // The style's own is pale, whatever the theme.
+        Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
         background: Rectangle {
             color: theme.background
             border.color: theme.colors.selection
@@ -792,7 +835,7 @@ ApplicationWindow {
         objectName: "help"
         heading: qsTr("Shortcuts")
         Flickable {
-            implicitWidth: keysGrid.implicitWidth
+            implicitWidth: keysGrid.implicitWidth + 20
             implicitHeight: Math.min(keysGrid.implicitHeight, win.height - 130)
             contentHeight: keysGrid.implicitHeight
             clip: true
@@ -801,26 +844,36 @@ ApplicationWindow {
             GridLayout {
                 id: keysGrid
                 columns: win.width < 760 ? 2 : 4
+                // Read down in one pair of columns, one topic follows another.
+                function sorted(all) {
+                    if (columns === 4)
+                        return all
+                    const pairs = [[], []]
+                    for (let i = 0; i < all.length; i += 2)
+                        pairs[i / 2 % 2].push(all[i], all[i + 1])
+                    return pairs[0].concat(pairs[1])
+                }
                 columnSpacing: 20
                 rowSpacing: 7
                 Repeater {
-                    model: [
+                    model: keysGrid.sorted([
                         "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
                         "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
                         "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
                         "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
                         "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
                         "F", qsTr("Move along a curve"), "N", qsTr("Start another move"),
-                        "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
-                        ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
-                        "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
+                        "L", qsTr("Attach one object to another, or detach it"), "R", qsTr("Preview with Manim"),
+                        "X", qsTr("Fade out"), "J", qsTr("Play with the one before"),
+                        "+ −", qsTr("Resize"), "Ctrl+Shift+E", qsTr("Export"),
+                        ", .", qsTr("Turn"), "Ctrl+Z", qsTr("Undo"),
+                        "A", qsTr("Animate changes"), "Ctrl+Shift+Z", qsTr("Redo"),
                         "Return", qsTr("Edit the text"), "Ctrl+N Ctrl+O", qsTr("New or open"),
                         "Ctrl+D", qsTr("Duplicate"), "Ctrl+S", qsTr("Save"),
                         "Delete", qsTr("Delete"), "Ctrl+Shift+S", qsTr("Save as"),
-                        "C, Ctrl+E", qsTr("Show or hide the code"), "Ctrl+Z", qsTr("Undo"),
-                        "Escape", qsTr("Leave the code, or stop"), "Ctrl+Shift+Z", qsTr("Redo"),
+                        "C, Ctrl+E", qsTr("Show or hide the code"), "Escape", qsTr("Leave the code, or stop"),
                         "?, F1", qsTr("Show or hide the shortcuts"), "Q, Ctrl+Q", qsTr("Quit")
-                    ]
+                    ])
                     delegate: Label {
                         required property string modelData
                         required property int index

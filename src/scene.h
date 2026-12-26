@@ -51,6 +51,9 @@ struct World {
     QHash<QString, QPointF> points;
     QHash<QString, double> numbers;
     QHash<QString, QColor> colors;
+    // What keeps an object in its place beside another: the lambda given to
+    // its add_updater().
+    QHash<QString, Py::Node> updaters;
     QColor background = Qt::black;
 
     void show(const QString &name);
@@ -86,7 +89,9 @@ struct Step {
 class Scene {
 public:
     // Reads the scene called name, or the first when there is none.
-    static Scene read(const QString &source, const QString &name = {});
+    // Of two with the wanted name it is the one at `place` among them all.
+    static Scene read(const QString &source, const QString &name = {}, int place = -1);
+    int which = -1;
 
     // Every class in the file that is a scene.
     QStringList names;
@@ -100,7 +105,8 @@ public:
     QString indent;
 
     World at(double time) const;
-    const Step *definition(const QString &object) const;
+    // What makes this object as it is at `time`, the last of several.
+    const Step *definition(const QString &object, double time = 1e300) const;
     int understoodSteps() const;
 };
 
@@ -113,6 +119,16 @@ bool isGrid(const QString &kind);
 bool isPath(const QString &kind);
 // Whether it ends where it begins.
 bool isLoop(const QString &kind);
+// The object an updater reads its place from, as in
+// `label.add_updater(lambda m: m.move_to(dot.get_center() + [0, 1, 0]))`.
+QString attachedTo(const World &world, const QString &name);
+// What it is attached to, what that is attached to, and so on.
+QStringList carriedBy(const World &world, const QString &name);
+// Whether this animation is of something that is there before and after it, so
+// that it can go there and back.
+bool canReturn(const Animation &animation);
+// The easing of an animation: its name, or for a lambda the one it calls.
+const Py::Node *easingOf(const Animation &animation);
 // Manim's point_from_proportion(), and the proportion nearest to a point.
 QPointF pointAlong(const QPainterPath &path, double proportion);
 double nearestAlong(const QPainterPath &path, QPointF point);

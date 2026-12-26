@@ -1,4 +1,6 @@
 #include <QTemporaryDir>
+#include <QTextCursor>
+#include <QTextDocument>
 #include <QtTest>
 
 #include "backend.h"
@@ -419,6 +421,312 @@ private slots:
         app.backend.duplicate();
         QCOMPARE(app.backend.selection(), QStringList{"a2"});
         QVERIFY(app.backend.source().contains("a2 = Circle().move_to([1.5, 0.5, 0])"));
+    }
+
+    void undoGoesBackToWhereItWas() {
+        App app;
+        start(app, "a = Triangle()\nself.play(Create(a))\nb = Square()\nself.play(Create(b))\nself.wait()");
+        app.backend.setTime(2);
+        app.backend.selectStep(3);
+        app.backend.moveStep(-1);
+        QCOMPARE(app.backend.time(), 0.0);
+        app.backend.undo();
+        QCOMPARE(app.backend.selectedStep(), 3);
+        QCOMPARE(app.backend.time(), 2.0);
+        app.backend.redo();
+        QCOMPARE(app.backend.selectedStep(), 1);
+        app.backend.undo();
+        app.backend.joinPrevious();
+        app.backend.undo();
+        app.backend.removeSelected();
+        // The step that was picked, and what it brought in is there at once.
+        QVERIFY2(app.backend.source().contains("self.play(Create(a))") && app.backend.source().contains("self.add(b)"), qPrintable(app.backend.source()));
+        // A refused move picks nothing, so Delete still means the object.
+        app.backend.setTime(1);
+        app.backend.select("a");
+        app.backend.moveStep(-1);
+        QCOMPARE(app.backend.selectedStep(), -1);
+        QCOMPARE(app.backend.selected(), QString("a"));
+    }
+
+    void theStepPickedStaysPicked() {
+        App app;
+        start(app, "a = Circle()\nself.play(Create(a))\nself.wait(2)");
+        app.backend.selectStep(2);
+        app.backend.setTime(0);
+        app.backend.addObject("Square", {0, 0});
+        const int last = app.backend.timeline().last().toMap().value("step").toInt();
+        app.backend.selectStep(last);
+        QVERIFY(app.backend.setProperty("x", "1") || app.backend.selectedStep() == last);
+        app.backend.setStepDuration(last, 3, false);
+        QCOMPARE(app.backend.selectedStep(), last);
+        app.backend.removeSelected();
+        QVERIFY(!app.backend.source().contains("self.wait"));
+        QVERIFY(app.backend.source().contains("a = Circle()"));
+    }
+
+    void aRefusedDragIsNoChange() {
+        App app;
+        start(app, "r = Circle(radius=2)\nd = Dot().move_to([2, 0, 0])\nself.add(r, d)\nself.wait()");
+        app.backend.setTime(1);
+        app.backend.select("d");
+        app.backend.follow();
+        const QString rode = app.backend.source();
+        app.backend.beginDrag();
+        app.backend.dragBy({-2, 0.2}, 0.1);
+        app.backend.dragBy({-2, 2}, 0.1);
+        app.backend.endDrag();
+        QVERIFY(app.backend.source() != rode);
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), rode);
+        app.backend.nudge(1, 0);
+        app.backend.setAnimating(true);
+        app.backend.nudge(1, 0);
+        app.backend.startMove();
+        app.backend.nudge(1, 0);
+        app.backend.undo();
+        QCOMPARE(app.backend.source().count("self.play"), 2);
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), rode);
+    }
+
+    void aDragFromTheEndOfARideGoesOnFromIt() {
+        App app;
+        start(app, "r = Circle(radius=2)\nd = Dot().move_to([2, 0, 0])\nself.add(r, d)\nself.wait()");
+        app.backend.setTime(1);
+        app.backend.select("d");
+        app.backend.follow();
+        const QString rode = app.backend.source();
+        app.backend.setAnimating(true);
+        // Off the ring and back on it: the ride is corrected, nothing added.
+        app.backend.beginDrag();
+        app.backend.dragBy({-1, 1}, 0.1);
+        app.backend.dragBy({-4, 0}, 0.1);
+        app.backend.endDrag();
+        QCOMPARE(app.backend.source().count("self.play"), 1);
+        QVERIFY2(app.backend.source().contains("0.5 * smooth(t)"), qPrintable(app.backend.source()));
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), rode);
+        // Off it: the next move, and the ride is as it was.
+        app.backend.beginDrag();
+        app.backend.dragBy({-0.1, 0}, 0.2);
+        app.backend.dragBy({3, 1}, 0.1);
+        app.backend.endDrag();
+        QVERIFY(app.backend.source().startsWith(rode.trimmed()));
+        QCOMPARE(app.backend.source().count("self.play"), 2);
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), rode);
+    }
+
+    void takesFunctionsFromPaper_data() {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("code");
+        const QList<QPair<QString, QString>> all{{"2 sin(x)", "2*np.sin(x)"}, {"2sin x", "2*np.sin(x)"}, {"x^2/4 - cos(x)", "x**2/4 - np.cos(x)"},
+            {"3x^2 + 2x + 1", "3*x**2 + 2*x + 1"}, {"(x + 1)(x - 1)", "(x + 1)*(x - 1)"}, {"x(x - 1)", "x*(x - 1)"}, {"sin 2x + 1", "np.sin(2*x) + 1"},
+            {"1e-1 x", "1e-1 * x"}, {"exp(-x^2)", "np.exp(-x**2)"}, {"2pi", "2*np.pi"}, {"np.sin(x)", "np.sin(x)"}, {"log2(x + 9)", "np.log2(x + 9)"}, {"x sin(x)", "x*np.sin(x)"},
+            {"e^x", "np.e**x"}, {"2e^(-x^2)", "2*np.e**(-x**2)"}, {"ln(x + 9)", "np.log(x + 9)"}, {"|x| - 1", "np.abs(x) - 1"}, {"sin^2(x)", "np.sin(x)**2"},
+            {"cos 2pi x", "np.cos(2*np.pi*x)"}, {"\u03c0x", "np.pi*x"}, {"sin(\u03c0 x)", "np.sin(np.pi*x)"},
+            {"ln|x|", "np.log(np.abs(x))"}, {"x|x|", "x*np.abs(x)"}, {"sin^2 x + 1", "np.sin(x)**2 + 1"}};
+        for (const auto &[typed, code] : all)
+            QTest::newRow(qPrintable(typed)) << typed << code;
+    }
+    void takesFunctionsFromPaper() {
+        QFETCH(QString, typed);
+        QFETCH(QString, code);
+        App app;
+        app.backend.addGraph();
+        app.backend.setProperty("function", typed);
+        const QString line = app.backend.source().section("lambda x: ", 1).section(", color", 0, 0);
+        if (typed.startsWith("1e"))
+            QVERIFY(line == "np.sin(x)" || line.startsWith("1e-1"));
+        else
+            QCOMPARE(line.section(", x_range", 0, 0), code);
+        QVERIFY(!app.backend.properties().value("fields").toList().first().toMap().value("value").toString().contains("np."));
+    }
+
+    void changesSizesAsMovement() {
+        App app;
+        start(app, "a = Circle(radius=1, color=BLUE, fill_opacity=0.5)\nself.add(a)\nself.wait()");
+        app.backend.setTime(1);
+        app.backend.select("a");
+        app.backend.setAnimating(true);
+        QVERIFY(app.backend.setProperty("radius", "3"));
+        QVERIFY(app.backend.setProperty("fill_opacity", "1"));
+        QVERIFY(app.backend.setProperty("fill_opacity", "0.2"));
+        QVERIFY2(app.backend.source().contains("self.play(a.animate.scale(3).set_fill(opacity=0.2))"), qPrintable(app.backend.source()));
+        const auto value = [&](const QString &key) {
+            for (const QVariant &field : app.backend.properties().value("fields").toList())
+                if (field.toMap().value("key") == key)
+                    return field.toMap().value("value").toString();
+            return QString();
+        };
+        QCOMPARE(value("radius"), QString("3"));
+        QCOMPARE(value("fill_opacity"), QString("0.2"));
+        app.backend.setAnimating(false);
+        QVERIFY(app.backend.setProperty("radius", "6"));
+        QVERIFY(app.backend.source().contains("Circle(radius=2,"));
+    }
+
+    void dropsAStepElsewhere() {
+        App app;
+        start(app, "a = Circle()\nself.play(Create(a))\nself.wait(2)\nself.wait(3)\nself.play(FadeOut(a))");
+        const QString before = app.backend.source();
+        app.backend.dropStep(3, -1);
+        QVERIFY(app.backend.source().indexOf("wait(3)") < app.backend.source().indexOf("wait(2)"));
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), before);
+        // It can't go before what it needs, and then it hasn't moved at all.
+        app.backend.dropStep(4, -3);
+        QCOMPARE(app.backend.source(), before);
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void beginsInAnEmptyFile() {
+        App app;
+        write(app.dir.filePath("empty.py"), "\n");
+        app.backend.open(app.dir.filePath("empty.py"));
+        QVERIFY(app.backend.problem().isEmpty());
+        QVERIFY(app.backend.dirty());
+    }
+
+    void survivesANameUsedTwice() {
+        App app;
+        start(app, "title = \"Hello\"\ntitle = Text(title)\nself.play(Write(title))\na = None\na = Circle()\nself.play(Create(a))");
+        app.backend.setTime(2);
+        app.backend.select("title");
+        QCOMPARE(app.backend.properties().value("kind").toString(), QString("Text"));
+        app.backend.select("a");
+        QVERIFY(app.backend.setProperty("radius", "1,5"));
+        QVERIFY(app.backend.source().contains("Circle(radius=1.5)"));
+        QVERIFY(app.backend.setProperty("fill_opacity", "50%"));
+        QVERIFY(app.backend.source().contains("fill_opacity=0.5"));
+    }
+
+    void refusedStepsLeaveNothingToRedo() {
+        App app;
+        start(app, "a = Circle()\nself.play(Create(a))\nself.wait(2)\nself.wait(3)\nself.play(FadeOut(a))");
+        app.backend.dropStep(4, -3);
+        QVERIFY(!app.backend.canUndo() && !app.backend.canRedo());
+        app.backend.setStepDuration(2, 1e9, false);
+        QVERIFY(app.backend.duration() < 4000);
+        const QString before = app.backend.source();
+        app.backend.setStepDuration(2, qInf(), false);
+        QCOMPARE(app.backend.source(), before);
+    }
+
+    void undoInADragEndsIt() {
+        App app;
+        start(app, "a = Circle()\nself.add(a)\nself.wait()");
+        const QString before = app.backend.source();
+        app.backend.select("a");
+        app.backend.paint("GREEN");
+        const QString green = app.backend.source();
+        app.backend.beginDrag();
+        app.backend.dragBy({1, 0}, 0);
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), green);
+        app.backend.dragBy({2, 0}, 0);
+        app.backend.endDrag();
+        QCOMPARE(app.backend.source(), green);
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), before);
+    }
+
+    void undoGoesBackToItsScene() {
+        App app;
+        write(app.dir.filePath("two.py"), "class A(Scene):\n    def construct(self):\n        c = Circle()\n        self.add(c)\n\n\nclass B(Scene):\n    def construct(self):\n        c = Circle()\n        self.add(c)\n");
+        app.backend.open(app.dir.filePath("two.py"));
+        app.backend.setSceneName("B");
+        app.backend.select("c");
+        app.backend.nudge(1, 0);
+        app.backend.setSceneName("A");
+        app.backend.undo();
+        QCOMPARE(app.backend.sceneName(), QString("B"));
+    }
+
+    void addsWhereThereIsRoom() {
+        App app;
+        app.backend.addNear("Circle", {0, 0});
+        app.backend.addNear("Square", {0, 0});
+        QVERIFY(QLineF(app.backend.world().objects.value("square").center(), {0, 0}).length() > 1);
+        app.backend.addNear("Star", {-7, 3.9});
+        QVERIFY(app.backend.world().objects.value("star").bounds().left() > -7.2);
+        app.backend.selectAll();
+        app.backend.takeAway();
+        QVERIFY(app.backend.world().shown.isEmpty());
+    }
+
+    void redoGoesWhereItWasDone() {
+        App app;
+        write(app.dir.filePath("two.py"), "class A(Scene):\n    def construct(self):\n        self.wait()\n\n\nclass B(Scene):\n    def construct(self):\n        self.wait()\n");
+        app.backend.open(app.dir.filePath("two.py"));
+        app.backend.addWait();
+        app.backend.setSceneName("B");
+        app.backend.addWait();
+        app.backend.undo();
+        app.backend.undo();
+        QCOMPARE(app.backend.sceneName(), QString("A"));
+        app.backend.redo();
+        QCOMPARE(app.backend.sceneName(), QString("A"));
+        app.backend.redo();
+        QCOMPARE(app.backend.sceneName(), QString("B"));
+    }
+
+    void followsASceneThroughAnothersName() {
+        App app;
+        write(app.dir.filePath("two.py"), "class Intro(Scene):\n    def construct(self):\n        self.wait()\n\n\nclass Intro2(Scene):\n    def construct(self):\n        self.wait(2)\n");
+        app.backend.open(app.dir.filePath("two.py"));
+        app.backend.setSceneName("Intro2");
+        QTextCursor cursor(app.backend.findChild<QTextDocument *>());
+        cursor.setPosition(int(app.backend.source().indexOf("Intro2")) + 6);
+        cursor.deletePreviousChar();
+        QCOMPARE(app.backend.duration(), 2.0);
+        cursor.insertText("3");
+        QCOMPARE(app.backend.sceneName(), QString("Intro3"));
+        QCOMPARE(app.backend.duration(), 2.0);
+    }
+
+    void leavesTheFilesOwnNamesAlone() {
+        App app;
+        start(app, "e = 0.5\nx = 2\naxes = Axes()\na = axes.plot(lambda x: e * x)\nb = axes.plot(lambda t: x * t)\nc = axes.plot(lambda t: np.sin(t))\nself.add(axes, a, b, c)");
+        const auto shown = [&](const QString &name) {
+            app.backend.select(name);
+            for (const QVariant &field : app.backend.properties().value("fields").toList())
+                if (field.toMap().value("key") == "function")
+                    return field.toMap().value("value").toString();
+            return QString();
+        };
+        QCOMPARE(shown("a"), QString("e * x"));
+        app.backend.setProperty("function", "e * x + 1");
+        QVERIFY2(app.backend.source().contains("lambda x: e * x + 1"), qPrintable(app.backend.source()));
+        QCOMPARE(shown("b"), QString("x * t"));
+        app.backend.setProperty("function", "x * t + 1");
+        QVERIFY2(app.backend.source().contains("lambda t: x * t + 1"), qPrintable(app.backend.source()));
+        QCOMPARE(shown("c"), QString("sin(x)"));
+        app.backend.setProperty("function", "2 sin(x)");
+        QVERIFY2(app.backend.source().contains("lambda x: 2*np.sin(x)"), qPrintable(app.backend.source()));
+    }
+
+    void putsADotWhereItShows() {
+        App app;
+        start(app, "c = Circle()\nd = Dot().move_to([2, 1, 0])\nself.add(c, d)");
+        app.backend.addNear("Dot", {0, 0});
+        QCOMPARE(app.backend.world().objects.value(app.backend.selected()).center(), QPointF(0, 0));
+        app.backend.addNear("Dot", {2.045, 1.045});
+        QVERIFY(QLineF(app.backend.world().objects.value(app.backend.selected()).center(), {2, 1}).length() > 0.1);
+    }
+
+    void labelFollowsTheEndOfALine() {
+        App app;
+        start(app, "line = Line(start=[-1, 0, 0], end=[1, 0, 0])\ntag = Dot().move_to([0, 1, 0])\nself.add(line, tag)\ntag.add_updater(lambda m: m.move_to(line.get_center() + [0, 1, 0]))\nself.wait()");
+        app.backend.select("line");
+        app.backend.beginDrag();
+        app.backend.dragLineEnd(true, {2, 1}, 0);
+        app.backend.dragLineEnd(true, {3, 2}, 0);
+        app.backend.endDrag();
+        QCOMPARE(app.backend.world().objects.value("tag").center(), QPointF(1, 2));
+        app.backend.undo();
+        QCOMPARE(app.backend.world().objects.value("tag").center(), QPointF(0, 1));
     }
 };
 

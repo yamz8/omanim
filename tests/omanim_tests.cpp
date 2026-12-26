@@ -179,6 +179,49 @@ public:
     QString suggested;
 };
 
+// The real window, with a temp language and theme, so no test depends on the
+// desktop's.
+struct Opened {
+    QTemporaryDir dir;
+    Translator translator{dir.path() + "/language"};
+    Theme theme{dir.path()};
+    NoPicker picker;
+    Manim manim{nullptr, "/nowhere/manim", dir.path() + "/cache"};
+    Backend backend{&theme, &picker, &manim};
+    QStringList warnings;
+    QQmlApplicationEngine engine;
+    QQuickWindow *window = nullptr;
+    Stage *stage = nullptr;
+
+    Opened() {
+        QCoreApplication::installTranslator(&translator);
+        qmlRegisterType<Stage>("Omanim", 1, 0, "Stage");
+        QObject::connect(&engine, &QQmlEngine::warnings, &engine, [this](const QList<QQmlError> &errors) {
+            for (const auto &error : errors)
+                warnings << error.toString();
+        });
+        engine.rootContext()->setContextProperty("translator", &translator);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.load(QUrl("qrc:/Main.qml"));
+        if (engine.rootObjects().isEmpty())
+            return;
+        window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        if (!window || !QTest::qWaitForWindowExposed(window))
+            return;
+        window->requestActivate();
+        if (QTest::qWaitForWindowActive(window))
+            stage = qobject_cast<Stage *>(item(window->contentItem(), "stage"));
+    }
+    ~Opened() { QCoreApplication::removeTranslator(&translator); }
+
+    // Where a point of the scene is in the window.
+    QPoint at(double x, double y) const {
+        const QRectF frame = stage->frame();
+        return stage->mapToScene(frame.center() + QPointF(x, -y) * (frame.height() / 8)).toPoint();
+    }
+};
+
 class OmanimTests : public QObject {
     Q_OBJECT
 
@@ -373,39 +416,13 @@ private slots:
     }
 
     void windowBuildsASceneFromTheKeyboardAndMouse() {
-        // A temp language and theme, so the test never depends on the desktop's.
-        QTemporaryDir dir;
-        Translator translator(dir.path() + "/language");
-        QCoreApplication::installTranslator(&translator);
-        Theme theme(dir.path());
-        NoPicker picker;
-        Manim manim(nullptr, "/nowhere/manim", dir.path() + "/cache");
-        Backend backend(&theme, &picker, &manim);
-        qmlRegisterType<Stage>("Omanim", 1, 0, "Stage");
-
-        QQmlApplicationEngine engine;
-        QStringList warnings;
-        connect(&engine, &QQmlEngine::warnings, this, [&](const QList<QQmlError> &errors) {
-            for (const auto &error : errors)
-                warnings << error.toString();
-        });
-        engine.rootContext()->setContextProperty("translator", &translator);
-        engine.rootContext()->setContextProperty("theme", &theme);
-        engine.rootContext()->setContextProperty("backend", &backend);
-        engine.load(QUrl("qrc:/Main.qml"));
-        QVERIFY(!engine.rootObjects().isEmpty());
-        auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
-        QVERIFY(window);
-        QVERIFY(QTest::qWaitForWindowExposed(window));
-        window->requestActivate();
-        QVERIFY(QTest::qWaitForWindowActive(window));
-        auto *stage = qobject_cast<Stage *>(item(window->contentItem(), "stage"));
+        Opened app;
+        QVERIFY(app.window);
+        QQuickWindow *window = app.window;
+        Backend &backend = app.backend;
+        Stage *stage = app.stage;
         QVERIFY(stage);
-        auto at = [&](double x, double y) {
-            const QRectF frame = stage->frame();
-            const double scale = frame.height() / 8;
-            return stage->mapToScene(frame.center() + QPointF(x, -y) * scale).toPoint();
-        };
+        auto at = [&](double x, double y) { return app.at(x, y); };
 
         // 1 adds a circle under the mouse and selects it.
         QTest::mouseMove(window, at(0, 0));
@@ -573,10 +590,248 @@ private slots:
         QTRY_VERIFY(!leave->property("visible").toBool());
         QVERIFY(window->isVisible());
         QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
-        QCOMPARE(picker.saves, 1);
+        QCOMPARE(app.picker.saves, 1);
 
-        QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
-        QCoreApplication::removeTranslator(&translator);
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void windowAttachesReordersAndPaces() {
+        Opened app;
+        QVERIFY(app.window && app.stage);
+        QQuickWindow *window = app.window;
+        Backend &backend = app.backend;
+        QFile file(app.dir.filePath("orbit.py"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("from manim import *\n\n\nclass Orbit(Scene):\n    def construct(self):\n        ring = Circle(radius=2)\n"
+                   "        dot = Dot().move_to([2, 0, 0])\n        tag = Text(\"P\").move_to([2.8, 0.6, 0])\n        self.add(ring, dot, tag)\n"
+                   "        self.wait(1)\n        self.play(ring.animate.set_color(RED), run_time=2)\n");
+        file.close();
+        backend.open(file.fileName());
+        backend.setTime(0.5);
+        auto part = [&](const char *name) { return item(window->contentItem(), name); };
+        auto click = [&](QQuickItem *on) { QTest::mouseClick(window, Qt::LeftButton, {}, on->mapToScene({on->width() / 2, on->height() / 2}).toPoint()); };
+
+        // Two picked: L keeps the label beside the dot, and again lets it go.
+        QTest::mouseClick(window, Qt::LeftButton, {}, app.at(2, 0));
+        QCOMPARE(backend.selected(), QString("dot"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, app.at(2.8, 0.6));
+        QCOMPARE(backend.selection().size(), 2);
+        QTRY_VERIFY(part("attach") && part("attach")->isVisible());
+        QTest::keyClick(window, 'l');
+        QVERIFY(backend.source().contains("tag.add_updater("));
+        backend.select("tag");
+        QTRY_VERIFY(part("detach") && part("detach")->isVisible());
+        QTest::keyClick(window, 'l');
+        QVERIFY(!backend.source().contains("add_updater"));
+
+        // A place that is none stays there, to be put right, and can be left.
+        backend.select("ring");
+        QTRY_VERIFY(part("field-radius"));
+        QQuickItem *input = item(part("field-radius"), "input");
+        input->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        type(window, "wide");
+        const QString before = backend.source();
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(backend.source(), before);
+        QCOMPARE(input->property("text").toString(), QString("wide"));
+        QVERIFY(input->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_COMPARE(input->property("text").toString(), QString("2"));
+
+        // The pace of a step, and the step to another place, by hand.
+        const int last = backend.timeline().last().toMap().value("step").toInt();
+        backend.selectStep(last);
+        QTRY_VERIFY(part("pace-linear") && part("pace-linear")->isVisible());
+        QTest::qWait(50);
+        click(part("pace-linear"));
+        QVERIFY2(backend.source().contains("ring.animate(rate_func=linear).set_color(RED)"), qPrintable(backend.source()));
+        // Every change makes the blocks anew.
+        QTest::qWait(50);
+        QQuickItem *block = part(qPrintable(QString("step-%1").arg(last)));
+        QVERIFY(block);
+        const QPoint from = block->mapToScene({30, 30}).toPoint(), to = block->mapToScene({-block->width() / 2 + 2, 30}).toPoint();
+        QTest::mousePress(window, Qt::LeftButton, {}, from);
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(window, from + (to - from) * i / 5);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, to);
+        QVERIFY2(backend.source().indexOf("animate") < backend.source().indexOf("self.wait"), qPrintable(backend.source()));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QVERIFY(backend.source().indexOf("animate") > backend.source().indexOf("self.wait"));
+
+        // Clicking again goes to what lies under, but not in a double click.
+        backend.setTime(backend.duration());
+        backend.setAnimating(false);
+        backend.addObject("Square", {-4, 2});
+        backend.addObject("Square", {-4, 2});
+        QTest::mouseClick(window, Qt::LeftButton, {}, app.at(-4, 2));
+        const QString top = backend.selected();
+        QTest::qWait(700);
+        QTest::mouseClick(window, Qt::LeftButton, {}, app.at(-4, 2));
+        QVERIFY(backend.selected() != top && backend.selected().startsWith("square"));
+
+        // A window with little height keeps the shapes in reach and readable.
+        window->resize(900, 420);
+        QTRY_VERIFY(window->property("shelves").toInt() > 1);
+        QTRY_VERIFY(app.stage->frame().height() > 200);
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void windowKeepsHoldOfWhatIsMeant() {
+        Opened app;
+        QVERIFY(app.window && app.stage);
+        QQuickWindow *window = app.window;
+        Backend &backend = app.backend;
+        QFile file(app.dir.filePath("long.py"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("from manim import *\n\n\nclass Long(Scene):\n    def construct(self):\n        ring = Circle(radius=2)\n        dot = Dot()\n"
+                   "        self.add(ring, dot)\n        self.wait(30)\n        self.play(ring.animate.scale(1.2), run_time=2)\n        self.wait(2)\n");
+        file.close();
+        backend.open(file.fileName());
+        auto part = [&](const char *name) { return item(window->contentItem(), name); };
+
+        // What is typed for one object isn't given to the next one picked.
+        backend.select("ring");
+        QTRY_VERIFY(part("field-x"));
+        QQuickItem *input = item(part("field-x"), "input");
+        input->forceActiveFocus();
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        type(window, "3");
+        const QString before = backend.source();
+        backend.select("dot");
+        app.stage->forceActiveFocus();
+        QTest::qWait(50);
+        QCOMPARE(backend.source(), before);
+
+        // The edge of a step stays under the hand, however long the film.
+        backend.setTime(backend.duration());
+        QTest::qWait(100);
+        QQuickItem *steps = part("strip"), *grip = part("grip");
+        QVERIFY(steps && grip);
+        const auto play = backend.timeline().at(backend.timeline().size() - 2).toMap();
+        const int step = play.value("step").toInt();
+        QQuickItem *block = part(qPrintable(QString("step-%1").arg(step)));
+        QVERIFY(block);
+        const double wide = block->width();
+        const QPoint edge = block->mapToScene({block->width() - 2, 40}).toPoint();
+        QVERIFY(steps->property("contentX").toDouble() > 0);
+        const double scrolled = steps->property("contentX").toDouble();
+        QTest::mousePress(window, Qt::LeftButton, {}, edge);
+        for (int i = 1; i <= 6; ++i)
+            QTest::mouseMove(window, edge + QPoint(6 * i, 0));
+        QCOMPARE(steps->property("contentX").toDouble(), scrolled);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, edge + QPoint(36, 0));
+        const double now = backend.timeline().at(backend.timeline().size() - 2).toMap().value("duration").toDouble();
+        QVERIFY2(std::abs(now - 2 * (wide + 36) / wide) < 0.11, qPrintable(QString::number(now)));
+
+        // Ctrl and the wheel take all of it into view, and closer.
+        const QPointF over = part("timeline")->mapToScene({300, 50});
+        const auto wheel = [&](int by) {
+            QWheelEvent event(over, window->mapToGlobal(over), {}, {0, by}, Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &event);
+        };
+        const double far = steps->property("contentWidth").toDouble();
+        for (int i = 0; i < 12; ++i)
+            wheel(-120);
+        QTRY_VERIFY(steps->property("contentWidth").toDouble() <= steps->width() + 1);
+        for (int i = 0; i < 20; ++i)
+            wheel(120);
+        QTRY_VERIFY(steps->property("contentWidth").toDouble() > far);
+
+        // A key adds under the mouse, but not on top of another.
+        app.stage->forceActiveFocus();
+        QTest::mouseMove(window, app.at(0, 0));
+        QTest::keyClick(window, '2');
+        QVERIFY(QLineF(backend.world().objects.value("square").center(), {0, 0}).length() > 0.5);
+        // X fades out what is picked.
+        QVERIFY(backend.world().shown.contains("square"));
+        QTest::keyClick(window, 'x');
+        QVERIFY2(backend.source().contains("FadeOut(square)"), qPrintable(backend.source()));
+        QVERIFY(!backend.world().shown.contains("square"));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void windowTakesWhatIsTypedBeforeTheTimeline() {
+        Opened app;
+        QVERIFY(app.window && app.stage);
+        QQuickWindow *window = app.window;
+        Backend &backend = app.backend;
+        auto part = [&](const QString &name) { return item(window->contentItem(), qPrintable(name)); };
+        const auto begin = [&](const QByteArray &body) {
+            QFile file(app.dir.filePath(QString("s%1.py").arg(qHash(body))));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.write("from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n" + body);
+            file.close();
+            backend.open(file.fileName());
+            QTest::qWait(50);
+        };
+        const auto typeIn = [&](const char *field, const char *text) {
+            QTRY_VERIFY(part(field));
+            item(part(field), "input")->forceActiveFocus();
+            QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+            type(window, text);
+        };
+        // The place of a time on the strip, a little below the ruler or on it.
+        const auto on = [&](double time, double y) {
+            QQuickItem *block = part("steps");
+            const double scale = part("timeline")->property("scale_").toDouble();
+            return block->parentItem()->mapToScene({16 + time * scale, y}).toPoint();
+        };
+        const QByteArray three = "        c = Circle(radius=1)\n        self.play(Create(c))\n        self.play(c.animate.move_to([3, 0, 0]))\n        self.wait(1)\n";
+
+        // The value belongs to the moment that was, not the one clicked.
+        for (const double y : {12.0, 60.0}) {
+            begin(three);
+            backend.setAnimating(true);
+            backend.setTime(1);
+            backend.select("c");
+            typeIn("field-radius", "2");
+            QTest::mouseClick(window, Qt::LeftButton, {}, on(2.5, y));
+            const QString source = backend.source();
+            QVERIFY2(source.contains("scale(2)") && source.indexOf("scale(2)") < source.indexOf("move_to([3"), qPrintable(source));
+            QVERIFY2(std::abs(backend.time() - (y < 20 ? 2.5 : 3.5)) < 0.05, qPrintable(QString::number(backend.time())));
+        }
+
+        // The edge is that of the step under the mouse, also when what was
+        // typed puts another before it.
+        begin("        c = Circle()\n        self.play(Create(c))\n        d = Dot()\n        self.play(FadeIn(d))\n        self.wait(3)\n");
+        backend.setTime(1);
+        backend.select("c");
+        typeIn("field-x", "2");
+        const QPoint edge = on(5, 60) - QPoint(3, 0);
+        QTest::mousePress(window, Qt::LeftButton, {}, edge);
+        QTest::mouseMove(window, edge + QPoint(100, 0));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, edge + QPoint(100, 0));
+        QVERIFY2(!backend.source().contains("FadeIn(d), run_time") && !backend.source().contains("self.wait(3)"), qPrintable(backend.source()));
+
+        // And so is the step that is carried off.
+        begin("        c = Circle()\n        self.play(Create(c))\n        d = Dot()\n        self.play(FadeIn(d))\n        self.wait(1)\n        self.play(Indicate(d))\n");
+        backend.setTime(1);
+        backend.select("c");
+        typeIn("field-x", "2");
+        const QPoint from = on(3.5, 60);
+        QTest::mousePress(window, Qt::LeftButton, {}, from);
+        const double scale = part("timeline")->property("scale_").toDouble();
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(window, from - QPoint(int(i * scale * 0.16), 0));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, from - QPoint(int(0.8 * scale), 0));
+        backend.setAnimating(false);
+        QVERIFY2(backend.source().contains("move_to([2, 0, 0])"), qPrintable(backend.source()));
+        QVERIFY2(backend.source().indexOf("Indicate") < backend.source().indexOf("self.wait"), qPrintable(backend.source()));
+
+        // The wheel zooms about the time under the mouse, scrolled or not.
+        begin("        self.wait(60)\n");
+        QQuickItem *strip = part("strip");
+        strip->setProperty("contentX", 1000);
+        const QPointF over = strip->mapToScene({300, 50});
+        const auto under = [&] { return (strip->property("contentX").toDouble() + 300 - 16) / part("timeline")->property("scale_").toDouble(); };
+        const double before = under();
+        for (int i = 0; i < 3; ++i) {
+            QWheelEvent event(over, window->mapToGlobal(over), {}, {0, 120}, Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+            QCoreApplication::sendEvent(window, &event);
+        }
+        QVERIFY2(std::abs(under() - before) < 0.05, qPrintable(QString("%1 %2").arg(before).arg(under())));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 };
 

@@ -2,23 +2,27 @@
 
 Build [Manim](https://www.manim.community) animations by hand or in code, for [Omarchy](https://omarchy.org). Put shapes, graphs, text and equations on a canvas, drag them to where they should move, and watch it play at once. The file is an ordinary Manim `.py` file all along: what you do on the canvas is written into the code, and what you write in the code shows on the canvas.
 
-![Omanim with a scene of a triangle, a circle and an equation](docs/screenshot.png)
+![Omanim with a point and its label following a graph, beside the code](docs/screenshot.png)
 
 ## Making a scene
 
-Press `1` for a circle, or pick any shape on the left. It is added at the playhead, with an animation that brings it in. Drag it to place it. Turn on **Animate** (`A`) and drag it again, and it moves there instead: that is one step on the timeline, and dragging further corrects the same step. Resizing, turning and coloring work the same way.
+Press `1` for a circle, or pick any shape on the left. It is added at the playhead, with an animation that brings it in. Drag it to place it. Turn on **Animate** (`A`) and drag it again, and it moves there instead: that is one step on the timeline, and dragging further corrects the same step. Resizing, turning and coloring work the same way. Press `N` first to make the next drag a move of its own.
 
-Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
+Something small, such as a dot, snaps onto curves and outlines. With Animate on, drag it from one place on a curve to another and it travels along the curve. Press `F` to send it all the way: round a circle, or to the end of a graph.
 
-Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - cos(x)`. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
+To keep a label beside a dot, pick both and press `L`. From there on it goes wherever the dot goes, and dragging it changes where it sits beside it. `L` again lets it go. `X` fades out whatever is picked, at the playhead.
 
-On the timeline, drag a step's right edge to change how long it takes, move it with `[` and `]`, and press `J` to play it together with the one before.
+Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely, or type its X and Y in the panel. `Ctrl+D` duplicates it. Click again to pick what lies underneath. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
+
+Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
+
+On the timeline, drag a step to another place, or its right edge to change how long it takes. The panel sets its pace: smooth, even, or there and back. `[` and `]` move it too, and `J` plays it together with the one before. Ctrl and the mouse wheel zoom it. The keys work on the step you click, or else on the one at the playhead.
 
 Each change touches only the characters it has to. Comments, loops and everything else you wrote stay as they are, and one undo covers the canvas and the code. If the file changes in another editor, Omanim follows, and asks first if you have unsaved changes.
 
 ## What the canvas shows
 
-The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
+The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path and labels kept beside what they name among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
 
 Equations are written in [Typst](https://typst.app/docs/reference/math/)'s syntax with Manim's `MathTypst`, so they need no LaTeX.
 
@@ -30,7 +34,7 @@ Previews and exports are rendered by Manim, which Omanim offers to install when 
 uv tool install --with typst manim
 ```
 
-It looks for `manim` on the `PATH`, then in `~/.local/bin`. `OMANIM_MANIM=/path/to/manim` picks another. Rendering runs the Python in the file, so Omanim only does it when you ask, never on opening one.
+It looks for `manim` on the `PATH`, then in `~/.local/bin`. `OMANIM_MANIM=/path/to/manim` picks another. While a preview shows, the timeline seeks in it. Rendering runs the Python in the file, so Omanim only does it when you ask, never on opening one.
 
 Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 4K.
 
@@ -43,14 +47,19 @@ Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 
 | G | Add a graph |
 | T, M | Add text, or an equation |
 | A | Animate changes |
+| N | Start another move, rather than correct the last |
+| F | Move the object along the curve it is on, or along the other one picked |
+| L | Attach one object to another, or detach it |
+| X | Fade out what is picked |
 | Space | Play or pause |
 | Tab, Shift+Tab | Select the next or previous object |
 | Ctrl+A | Select all objects |
 | Shift+click | Add an object to the selection, or take it out |
-| Arrows | Move the object, or step through time when nothing is selected |
+| Arrows, Shift+arrows | Move the object a little, or a whole unit. With nothing selected, Left and Right step through time |
 | + − | Resize |
 | , . | Turn |
 | Return | Edit the text or the function |
+| Ctrl+D | Duplicate |
 | Delete | Delete the object or the step |
 | W | Add a pause |
 | [ ] | Move the step earlier or later |

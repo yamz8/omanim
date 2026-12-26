@@ -5,7 +5,26 @@ import QtQuick.Controls
 // Time runs left to right in every language, as in the exported film.
 Item {
     id: pane
-    readonly property real scale_: Math.max(72, Math.min(140, (width - 48) / Math.max(1, backend.duration)))
+    // The mouse was pressed here; a step is about to be changed; a time was
+    // picked.
+    signal reached()
+    signal touched()
+    signal sought()
+    // What was being typed is for what was picked till now, and may put a step
+    // before the one meant here.
+    function reach(step) {
+        backend.hold(step)
+        reached()
+        return step < 0 ? -1 : backend.held()
+    }
+    // While a step is dragged: how many places, and where it would go.
+    property int dropping: 0
+    property real dropAt: -1
+    // How much of its own accord, and by Ctrl and the wheel, from all of the
+    // film in view to a tenth of a second.
+    readonly property real fitting: (width - 48) / Math.max(1, backend.duration)
+    property real zoom: 1
+    readonly property real scale_: Math.max(Math.min(140, fitting), Math.min(600, zoom * Math.max(72, Math.min(140, fitting))))
     readonly property int inset: 16
     LayoutMirroring.enabled: false
     LayoutMirroring.childrenInherit: true
@@ -17,7 +36,15 @@ Item {
     }
 
     function reveal() {
+        // Pulled along under a drag, a step's edge would run away from the hand.
+        if (grip.pressed || dropAt >= 0)
+            return
         const x = inset + backend.time * scale_
+        // While it plays, what comes next is in view.
+        if (backend.playing && x > flick.contentX + flick.width - 24) {
+            flick.contentX = Math.min(Math.max(0, flick.contentWidth - flick.width), x - 48)
+            return
+        }
         if (x < flick.contentX + 24)
             flick.contentX = Math.max(0, x - 24)
         else if (x > flick.contentX + flick.width - 24)
@@ -30,6 +57,7 @@ Item {
 
     Flickable {
         id: flick
+        objectName: "strip"
         anchors.fill: parent
         contentWidth: Math.max(width, pane.inset + backend.duration * pane.scale_ + 32)
         contentHeight: height
@@ -40,6 +68,15 @@ Item {
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: event => {
+                if (event.modifiers & Qt.ControlModifier) {
+                    // About the time under the mouse.
+                    const x = point.position.x, from = x - flick.contentX
+                    const at = (x - pane.inset) / pane.scale_
+                    const least = pane.fitting / Math.max(72, Math.min(140, pane.fitting))
+                    pane.zoom = Math.max(Math.min(1, least), Math.min(8, pane.zoom * Math.pow(1.2, event.angleDelta.y / 120)))
+                    flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, pane.inset + at * pane.scale_ - from))
+                    return
+                }
                 const by = event.angleDelta.x || event.angleDelta.y
                 flick.contentX = Math.max(0, Math.min(flick.contentWidth - flick.width, flick.contentX - by))
             }
@@ -47,15 +84,20 @@ Item {
 
         // The ruler.
         Repeater {
-            model: Math.ceil(backend.duration) + 1
+            id: ruler
+            // Only what is in view, however long the film is.
+            readonly property int every: pane.scale_ > 28 ? 1 : pane.scale_ > 6 ? 5 : pane.scale_ > 1 ? 30 : 300
+            readonly property int first: Math.max(0, Math.floor((flick.contentX - pane.inset) / pane.scale_ / every))
+            model: Math.min(400, Math.floor(Math.min(backend.duration + 0.999, (flick.contentX + flick.width) / pane.scale_) / every) - first + 1)
             delegate: Item {
                 required property int index
-                x: pane.inset + index * pane.scale_
+                readonly property int second: (ruler.first + index) * ruler.every
+                x: pane.inset + second * pane.scale_
                 Rectangle { y: 18; width: 1; height: 6; color: Qt.alpha(theme.foreground, 0.3) }
                 Text {
                     x: 4
                     y: 6
-                    text: index.toLocaleString(Qt.locale(translator.language), "f", 0)
+                    text: second.toLocaleString(Qt.locale(translator.language), "f", 0)
                     color: theme.secondary
                     font.pixelSize: theme.textSize - 1
                 }
@@ -66,11 +108,12 @@ Item {
             height: 26
             preventStealing: true
             function scrub(x) { backend.time = (x - pane.inset) / pane.scale_ }
-            onPressed: mouse => scrub(mouse.x)
-            onPositionChanged: mouse => scrub(mouse.x)
+            onPressed: mouse => { pane.reach(-1); scrub(mouse.x); pane.sought() }
+            onPositionChanged: mouse => { scrub(mouse.x); pane.sought() }
         }
 
         Repeater {
+            id: blocks
             objectName: "steps"
             model: backend.timeline
             delegate: Rectangle {
@@ -83,7 +126,7 @@ Item {
                 y: 28
                 z: code ? 2 : 1
                 width: code ? 10 : Math.max(6, modelData.duration * pane.scale_ - 2)
-                height: Math.max(20, flick.height - y - 14)
+                height: Math.max(20, flick.height - y - (flick.height < 100 ? 8 : 14))
                 radius: Math.min(4, theme.radius)
                 color: code ? theme.colors.yellow : modelData.type === "wait" ? Qt.alpha(theme.foreground, 0.08) : Qt.alpha(theme.accent, 0.28)
                 border.width: current ? 2 : 0
@@ -109,13 +152,6 @@ Item {
                         }
                     }
                 }
-                MouseArea {
-                    anchors.fill: parent
-                    onClicked: mouse => {
-                        backend.selectedStep = block.modelData.step
-                        backend.time = (block.x + mouse.x - pane.inset) / pane.scale_
-                    }
-                }
                 // Its right edge sets how long it is. The step is asked for by
                 // number: every change makes new blocks, this one included.
                 Rectangle {
@@ -124,6 +160,74 @@ Item {
                     width: 4
                     height: parent.height
                     color: theme.accent
+                }
+            }
+        }
+
+        // Picks a step, or carries it elsewhere. As the grip, it outlives the
+        // blocks, which every change makes anew.
+        MouseArea {
+            property int step: -1
+            property bool code: false
+            property real from: 0
+            property real offset: 0
+            property bool carried: false
+            y: 28
+            width: flick.contentWidth
+            height: flick.height - 42
+            z: 2
+            preventStealing: true
+            function block(x) {
+                let found = null
+                for (let i = 0; i < blocks.count; ++i) {
+                    const each = blocks.itemAt(i)
+                    // The marks of code lie over the others.
+                    if (each && x >= each.x && x < each.x + each.width && (!found || each.code))
+                        found = each
+                }
+                return found
+            }
+            onPressed: mouse => {
+                const block = this.block(mouse.x)
+                mouse.accepted = block !== null
+                if (!block)
+                    return
+                const into = mouse.x - block.x
+                code = block.code
+                from = mouse.x
+                carried = false
+                step = pane.reach(block.modelData.step)
+                offset = code ? 0 : into / pane.scale_
+            }
+            onPositionChanged: mouse => {
+                if (code || step < 0 || (!carried && Math.abs(mouse.x - from) < 8))
+                    return
+                carried = true
+                const at = (mouse.x - pane.inset) / pane.scale_
+                const timed = backend.timeline.filter(each => each.type !== "code")
+                const mine = timed.findIndex(each => each.step === step)
+                const others = timed.filter(each => each.step !== step)
+                const before = others.filter(each => each.begin + each.duration / 2 < at).length
+                pane.dropping = before - mine
+                pane.dropAt = pane.dropping === 0 ? -1 : before < others.length ? others[before].begin : backend.duration
+            }
+            onCanceled: { pane.dropAt = -1; pane.dropping = 0 }
+            onReleased: {
+                const places = pane.dropping
+                pane.dropAt = -1
+                pane.dropping = 0
+                if (step < 0)
+                    return
+                if (!carried) {
+                    const now = backend.timeline.find(each => each.step === step)
+                    if (!now)
+                        return
+                    backend.time = Math.min(now.begin + offset, now.begin + now.duration)
+                    pane.sought()
+                    backend.selectedStep = step
+                } else if (places !== 0) {
+                    pane.touched()
+                    backend.dropStep(step, places)
                 }
             }
         }
@@ -157,9 +261,11 @@ Item {
                 return null
             }
             ToolTip {
-                visible: grip.under !== null
+                parent: pane
+                visible: grip.under !== null && !backend.playing && text !== ""
                 delay: 600
-                x: grip.under ? pane.inset + grip.under.begin * pane.scale_ : 0
+                timeout: 4000
+                x: grip.under ? Math.max(0, Math.min(pane.width - width, pane.inset + grip.under.begin * pane.scale_ - flick.contentX)) : 0
                 y: -height - 4
                 text: grip.under ? grip.under.animations.map(pane.title).join("\n") : ""
             }
@@ -168,7 +274,11 @@ Item {
                 mouse.accepted = step >= 0
                 if (step < 0)
                     return
+                step = pane.reach(step)
+                if (step < 0)
+                    return
                 changed = false
+                pane.touched()
                 backend.selectedStep = step
                 scale0 = pane.scale_
                 for (const each of backend.timeline)
@@ -187,6 +297,15 @@ Item {
             onCanceled: step = -1
         }
 
+        Rectangle {
+            visible: pane.dropAt >= 0
+            x: pane.inset + pane.dropAt * pane.scale_ - 2
+            y: 26
+            z: 5
+            width: 4
+            height: flick.height - 38
+            color: theme.foreground
+        }
         Rectangle {
             objectName: "playhead"
             x: pane.inset + backend.time * pane.scale_ - 1

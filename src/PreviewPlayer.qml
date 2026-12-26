@@ -5,8 +5,11 @@ import QtMultimedia
 // first film: Qt Multimedia takes seconds to start on some graphics cards.
 Item {
     property url film
+    // Seconds in.
+    readonly property real time: player.position / 1000
     readonly property bool playing: player.playbackState === MediaPlayer.PlayingState
     function toggle() { playing ? player.pause() : player.play() }
+    function seek(seconds) { player.position = Math.max(0, Math.min(player.duration - 1, seconds * 1000)) }
     function start(path) {
         // The same path again holds a new film.
         player.stop()

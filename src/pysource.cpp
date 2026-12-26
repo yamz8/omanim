@@ -23,6 +23,14 @@ int skipString(const QString &s, int i, int end, bool raw, QString *value = null
                     *value += '\n';
                 } else if (next == 't') {
                     *value += '\t';
+                } else if (const int digits = next == 'x' ? 2 : next == 'u' ? 4 : next == 'U' ? 8 : 0; digits > 0) {
+                    bool ok = false;
+                    const char32_t code = i + 2 + digits <= end ? s.mid(i + 2, digits).toUInt(&ok, 16) : 0;
+                    if (!ok || code > 0x10FFFF)
+                        return -1;
+                    *value += QString::fromUcs4(&code, 1);
+                    i += 2 + digits;
+                    continue;
                 } else if (next == '\n') {
                     // A line continued inside the string.
                 } else if (next == '\\' || next == '\'' || next == '"') {
@@ -198,6 +206,7 @@ private:
             else if (peek() != ')')
                 return fail(node.start);
         }
+        node.close = i;
         node.end = ++i;
         return node;
     }

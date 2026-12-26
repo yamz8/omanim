@@ -83,10 +83,14 @@ QString Stage::objectAt(QPointF point, bool picked) const {
     const QStringList selection = picked ? m_backend->selection() : QStringList();
     // What is really there comes first, then a line close by, then the inside
     // of an empty outline: nothing under one is out of reach.
-    QString onLine, close, within;
+    QString onLine, close, within, over;
+    double covering = 0;
     for (auto name = world.shown.crbegin(); name != world.shown.crend(); ++name) {
         const Object object = world.objects.value(*name);
         const QRectF box = object.bounds();
+        // Not drawn yet, so nowhere.
+        if (box.isNull() && std::all_of(object.parts.begin(), object.parts.end(), [](const Part &part) { return part.path.isEmpty(); }))
+            continue;
         if (!box.adjusted(-reach, -reach, reach, reach).contains(at))
             continue;
         const bool words = object.kind == "Text" || object.kind == "MathTypst";
@@ -105,15 +109,42 @@ QString Stage::objectAt(QPointF point, bool picked) const {
             stroker.setWidth(std::max(0.05, part.strokeWidth / 100));
             drawn |= stroker.createStroke(part.path).contains(at);
         }
+        // One that is picked is what a drag takes, unless something smaller on
+        // top of it is what the hand is on.
+        const double size = box.width() * box.height();
         if (selection.contains(*name) && (on || drawn || near || inside))
-            return *name;
-        if (on)
-            return onLine.isEmpty() ? *name : onLine;
+            return over.isEmpty() || size <= covering ? *name : over;
+        if (on && over.isEmpty()) {
+            over = onLine.isEmpty() ? *name : onLine;
+            covering = size;
+            if (selection.isEmpty())
+                return over;
+        }
+        if (!over.isEmpty())
+            continue;
         for (const auto &[hit, first] : {std::pair(drawn, &onLine), std::pair(near, &close), std::pair(inside, &within)})
             if (hit && first->isEmpty())
                 *first = *name;
     }
-    return !onLine.isEmpty() ? onLine : !close.isEmpty() ? close : within;
+    return !over.isEmpty() ? over : !onLine.isEmpty() ? onLine : !close.isEmpty() ? close : within;
+}
+
+QString Stage::nextAt(QPointF point) const {
+    if (!m_backend)
+        return {};
+    const World &world = m_backend->world();
+    const QPointF at = toScene(point);
+    QStringList here{objectAt(point)};
+    for (auto name = world.shown.crbegin(); name != world.shown.crend(); ++name) {
+        const Object object = world.objects.value(*name);
+        if (here.contains(*name) || isGrid(object.kind) || !object.bounds().contains(at))
+            continue;
+        const bool words = object.kind == "Text" || object.kind == "MathTypst";
+        const bool open = object.kind == "Line" || object.kind == "Arrow" || object.kind == "plot";
+        if (words || (!open && std::any_of(object.parts.begin(), object.parts.end(), [&](const Part &part) { return part.path.contains(at); })))
+            here << *name;
+    }
+    return here[(here.indexOf(m_backend->selected()) + 1) % here.size()];
 }
 
 void Stage::paint(QPainter *painter) {

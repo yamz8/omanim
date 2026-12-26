@@ -14,6 +14,8 @@ GridLayout {
     property string spoken: label
     property int room: 96
     property var commit: function(text) { return true }
+    // What the value belongs to. Typed for one, it isn't meant for the next.
+    property string subject: ""
     signal done()
 
     function edit() { input.forceActiveFocus(); input.selectAll() }
@@ -51,16 +53,39 @@ GridLayout {
         font.pixelSize: theme.textSize + 1
         font.family: field.wide ? "monospace" : "sans-serif"
 
+        // What was typed and refused, which stays to be put right.
+        property string refused: ""
+        property string meant: ""
+        // The value may be the same again, rounded: bind to it anew.
+        function restore() { refused = ""; text = Qt.binding(() => field.value) }
         function finish() {
-            if (text !== field.value && field.editable)
-                field.commit(text)
-            // The value may be the same again, rounded: bind to it anew.
-            text = Qt.binding(() => field.value)
+            const done = field.done
+            if (text !== field.value && field.editable && field.commit(text) === false) {
+                refused = text
+                return
+            }
+            // The change may have made the fields anew, without this one.
+            if (typeof restore === "function")
+                restore()
+            done()
         }
-        onEditingFinished: finish()
-        Keys.onReturnPressed: { finish(); field.done() }
-        Keys.onEnterPressed: { finish(); field.done() }
-        Keys.onEscapePressed: { text = Qt.binding(() => field.value); field.done() }
+        // Left behind, it goes back to what it is.
+        onActiveFocusChanged: {
+            // Losing it on the way out, with its commit done, is nothing.
+            if (typeof restore !== "function")
+                return
+            if (activeFocus) {
+                meant = field.subject
+                return
+            }
+            const typed = text, again = refused
+            restore()
+            if (typed !== field.value && typed !== again && field.editable && meant === field.subject)
+                field.commit(typed)
+        }
+        Keys.onReturnPressed: finish()
+        Keys.onEnterPressed: finish()
+        Keys.onEscapePressed: { restore(); field.done() }
 
         Rectangle {
             anchors.fill: parent
@@ -68,7 +93,7 @@ GridLayout {
             radius: Math.min(4, theme.radius)
             color: Qt.alpha(theme.foreground, 0.05)
             border.width: 1
-            border.color: input.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.12)
+            border.color: input.refused !== "" && input.text === input.refused ? theme.colors.red || "#FF5555" : input.activeFocus ? theme.accent : Qt.alpha(theme.foreground, 0.12)
         }
     }
 }

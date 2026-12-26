@@ -21,7 +21,10 @@ struct Node {
     // Set on a call's argument given by name.
     QString keyword;
     int start = 0;
+    // Past the brackets round it, if it has any.
     int end = 0;
+    // Where a call's own closing bracket is.
+    int close = -1;
 
     bool isCall(const QString &name) const {
         return kind == Call && children[0].kind == Name && children[0].text == name;

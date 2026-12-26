@@ -2,6 +2,7 @@
 
 #include <QFileSystemWatcher>
 #include <QObject>
+#include <QTextCursor>
 #include <QPointer>
 #include <QQuickTextDocument>
 #include <QTextDocument>
@@ -101,11 +102,19 @@ public:
     Q_INVOKABLE void addObject(const QString &kind, QPointF at);
     // The same in the clearest place there is, for when the mouse points at none.
     Q_INVOKABLE void addInSpace(const QString &kind);
+    // There, or else in free space when it wouldn't fit or would hide another.
+    Q_INVOKABLE void addNear(const QString &kind, QPointF at);
+    // A number as it is typed: with a decimal comma or a point, or in percent.
+    Q_INVOKABLE static double typed(const QString &text);
     Q_INVOKABLE void addWait();
     Q_INVOKABLE void duplicate();
     // Moves the picked object along the other picked one, or along the path it
     // stands on.
     Q_INVOKABLE void follow();
+    // Keeps one of two picked beside the other from here on, or lets go of
+    // what the picked one is attached to.
+    Q_INVOKABLE void attach();
+    Q_INVOKABLE void detach();
     // On the axes picked, or the last ones on screen, or new ones.
     Q_INVOKABLE void addGraph();
     Q_INVOKABLE void toggle(const QString &name);
@@ -133,12 +142,20 @@ public:
     Q_INVOKABLE void paint(const QString &color);
     Q_INVOKABLE bool setProperty(const QString &key, const QString &value);
     Q_INVOKABLE void bringIn(const QString &name);
+    // They fade out at the playhead.
+    Q_INVOKABLE void takeAway();
     // The selected step, or else the selected object.
     Q_INVOKABLE void removeSelected();
     Q_INVOKABLE void selectNext(int direction);
     Q_INVOKABLE void setStepDuration(int step, double seconds, bool follows);
     Q_INVOKABLE void setStepAnimation(int step, int animation, const QString &kind);
+    Q_INVOKABLE void setStepPace(int step, const QString &easing);
     Q_INVOKABLE void moveStep(int direction);
+    // This many places earlier or later, as one change.
+    // Which step this one is once something was written before it.
+    Q_INVOKABLE void hold(int step);
+    Q_INVOKABLE int held() const;
+    Q_INVOKABLE void dropStep(int step, int places);
     Q_INVOKABLE void joinPrevious();
     Q_INVOKABLE void undo();
     Q_INVOKABLE void redo();
@@ -187,13 +204,19 @@ private:
     bool scale(double across, double up, bool follows);
     // Which picked object could move, and along which path.
     std::optional<QPair<QString, QString>> rider() const;
+    // Which of two picked would be attached to which.
+    std::optional<QPair<QString, QString>> pair() const;
+    // What is attached to something: the one picked, or one of two to the other.
+    QString bound() const;
+    QPointF landing(const QString &kind, QPointF at) const;
+    QTextCursor m_held;
     // The step picked, or else the animation at the playhead.
     int stepHere() const;
     // Whether an animated change would correct a move that ends here.
     bool correcting() const;
     // Where a time in `before` is now: the end of a step stays its end.
     double sameMoment(const Scene &before, double time) const;
-    void moveTo(const QList<QPair<QString, QPointF>> &places, bool follows);
+    bool moveTo(const QList<QPair<QString, QPointF>> &places, bool follows);
     bool takesFunction(const Edit &edit) const;
     void setGuides(const QVariantList &guides);
     Editor editor() const { return Editor(m_source, m_scene, m_anew); }
@@ -237,6 +260,23 @@ private:
     QStringList m_nudgedNames;
     double m_nudgedAt = 0;
     int m_selectedStep = -1;
+    // A drag that began at the end of a ride, and when: each move of it is
+    // made afresh, since it may correct the ride or go on from it.
+    double m_rideEnd = -1;
+
+    // Where the user was before each change, and after it when it was undone,
+    // by the document's count of what there is to undo.
+    struct Place {
+        QString scene;
+        double time = 0;
+        QStringList selection;
+        int step = -1;
+    };
+    Place here() const { return {m_scene.name, m_time, m_selection, m_selectedStep}; }
+    void goTo(const Place &place);
+    QHash<int, Place> m_before, m_after;
+    int m_undoSteps = 0;
+    bool m_applying = false;
 
     enum class Saving { Nothing, Scene, Film };
     Saving m_saving = Saving::Nothing;

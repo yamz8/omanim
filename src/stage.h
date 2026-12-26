@@ -29,6 +29,9 @@ public:
     // comes before the lines and empty outlines over it.
     Q_INVOKABLE QString objectAt(QPointF point, bool picked = false) const;
 
+    // What another click there picks: the next one under what is picked.
+    Q_INVOKABLE QString nextAt(QPointF point) const;
+
     void paint(QPainter *painter) override;
 
 signals:

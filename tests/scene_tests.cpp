@@ -61,7 +61,8 @@ private slots:
         // Manim's smooth(0.25) is 0.0702.
         QVERIFY(near(center(s, "circle", 1.5), {-3 + 6 * 0.0701, 0}));
         QVERIFY(near(center(s, "circle", 4), {3, 0}));
-        QVERIFY(s.at(0).shown.contains("circle"));
+        QVERIFY(!s.at(0).shown.contains("circle"));
+        QVERIFY(s.at(0.1).shown.contains("circle"));
     }
 
     void placesBesideAndAtEdges() {
@@ -223,7 +224,7 @@ private slots:
         const QString turned = editor.turn("circle", 15, 1, false).applied(moving);
         QVERIFY(turned.contains(".rotate(15 * DEGREES)"));
         QVERIFY(Editor(turned, Scene::read(turned)).turn("circle", 15, 1, false).applied(turned).contains(".rotate(30 * DEGREES)"));
-        QVERIFY(editor.setArgument("circle", "fill_opacity", "0.5").applied(moving).contains("color=BLUE, fill_opacity=0.5)"));
+        QVERIFY(editor.setArgument("circle", "fill_opacity", "0.5", 0).applied(moving).contains("color=BLUE, fill_opacity=0.5)"));
     }
 
     void removesAnObjectAndItsAnimations() {
@@ -388,6 +389,285 @@ private slots:
     void givesEachGraphItsOwnColor() {
         const QString text = scene("axes = Axes()\ng = axes.plot(lambda x: x, color=BLUE)\nself.add(axes, g)\nself.wait()");
         QVERIFY(Editor(text, Scene::read(text)).addGraph("axes", 1).applied(text).contains("color=YELLOW"));
+    }
+
+    void keepsLabelsAttached() {
+        const QString text = scene("ring = Circle(radius=2)\ndot = Dot().move_to([2, 0, 0])\ntag = Text(\"P\").move_to([2.5, 0.5, 0])\nself.add(ring, dot, tag)\nself.wait()");
+        const Scene before = Scene::read(text);
+        const QString held = Editor(text, before).attach("tag", "dot", 1).applied(text) + "        self.play(MoveAlongPath(dot, ring))\n";
+        QVERIFY2(held.contains("tag.add_updater(lambda m: m.move_to(dot.get_center() + [0.5, 0.5, 0]))"), qPrintable(held));
+        const Scene s = Scene::read(held);
+        QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        QVERIFY(near(center(s, "tag", 1.5), {-1.5, 0.5}));
+        QCOMPARE(attachedTo(s.at(1.5), "tag"), QString("dot"));
+        const Editor editor(held, s);
+        // Dragged by itself it sits elsewhere beside it.
+        const QString moved = editor.place("tag", {2, 1}, 1, false).applied(held);
+        QVERIFY2(moved.contains("dot.get_center() + [0, 1, 0]"), qPrintable(moved));
+        QVERIFY(!editor.place("tag", {2, 1}, 1, true).error.isEmpty());
+        QVERIFY(!editor.follow("tag", "ring", 1).error.isEmpty());
+        QVERIFY(!editor.attach("dot", "tag", 1).error.isEmpty());
+        // Let go at once it never was; later it stays from there on.
+        QVERIFY(!editor.detach("tag", 1).applied(held).contains("updater"));
+        const QString freed = editor.detach("tag", 2).applied(held) + "        self.play(dot.animate.move_to([0, 0, 0]))\n";
+        QVERIFY(near(center(Scene::read(freed), "tag", 3), {2.5, 0.5}));
+        // Without the dot the label stays.
+        const QString alone = editor.removeObjects({"dot"}).applied(held);
+        QVERIFY(!alone.contains("dot") && alone.contains("tag = "));
+        QCOMPARE(Scene::read(alone).understoodSteps(), int(Scene::read(alone).steps.size()));
+        // What Manim does in another way is left to it.
+        QVERIFY(!Scene::read(held + "        self.play(Rotate(tag, PI))\n").steps.last().understood);
+    }
+
+    void readsArgumentsBeforeAnythingMoves() {
+        const Scene s = Scene::read(scene("c = Circle()\nd = Dot().move_to([5, 0, 0])\nself.add(c, d)\nself.play(c.animate.move_to([3, 0, 0]), d.animate.move_to(c.get_start()))"));
+        QVERIFY(near(center(s, "d", 1), {1, 0}));
+        // But a ride is on its path wherever that is by then.
+        const Scene r = Scene::read(scene("c = Circle()\nd = Dot()\nself.add(c, d)\nself.play(MoveAlongPath(d, c), c.animate.move_to([3, 0, 0]))"));
+        QVERIFY(near(center(r, "d", 1), {4, 0}));
+    }
+
+    void leavesEasingsItCantShow() {
+        for (const char *play : {"MoveAlongPath(d, c, rate_func=lambda t: 5 * t * (1 - t))", "Indicate(c), rate_func=linear", "Write(c), rate_func=smooth"})
+            QVERIFY2(!Scene::read(scene(QString("c = Circle()\nd = Dot()\nself.play(%1)").arg(play))).steps.last().understood, play);
+    }
+
+    void setsThePace() {
+        const QString text = scene("c = Circle(radius=2)\nd = Dot().move_to([0, 2, 0])\nself.add(c, d)\nself.play(MoveAlongPath(d, c, rate_func=lambda t: (0.25 + smooth(t)) % 1), c.animate.scale(2), run_time=2)");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        QCOMPARE(editor.pace(3), QString("smooth"));
+        const QString even = editor.setPace(3, "linear").applied(text);
+        QVERIFY2(even.contains("(0.25 + linear(t)) % 1), c.animate(rate_func=linear).scale(2), run_time=2"), qPrintable(even));
+        const Scene after = Scene::read(even);
+        QCOMPARE(Editor(even, after).pace(3), QString("linear"));
+        QCOMPARE(Editor(even, after).setPace(3, "smooth").applied(even).count("smooth"), 2);
+        QCOMPARE(after.understoodSteps(), int(after.steps.size()));
+    }
+
+    void correctsARideKeepingTheRest() {
+        const QString text = scene("r = Circle(radius=2)\nd = Dot().move_to([2, 0, 0])\nself.add(r, d)\nself.play(MoveAlongPath(d, r, rate_func=linear, run_time=3))");
+        const Scene before = Scene::read(text);
+        const QString half = Editor(text, before).place("d", {-2, 0}, 3, false).applied(text);
+        QVERIFY2(half.contains("MoveAlongPath(d, r, run_time=3, rate_func=lambda t: (0.5 * linear(t)) % 1)"), qPrintable(half));
+        // Off the ring, with Animate on, is the next move and leaves the ride.
+        const QString on = Editor(text, before).place("d", {5, 0}, 3, true).applied(text);
+        QVERIFY(on.contains("run_time=3))\n        self.play(d.animate.move_to([5, 0, 0]))"));
+        // play()'s own easing would undo what is written into the ride.
+        const QString whole = scene("r = Circle(radius=2)\nd = Dot().move_to([2, 0, 0])\nself.add(r, d)\nself.play(d.animate.move_to([0, 2, 0]), rate_func=linear)");
+        QVERIFY(Editor(whole, Scene::read(whole)).bend("d", "r", 1).pieces.isEmpty());
+    }
+
+    void changesSeveralWithoutMixingThemUp() {
+        const QString text = scene("a = Circle()\nb = Square().move_to([0, 3, 0])\nself.add(a, b)\nself.play(a.animate.scale(2))");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        const QString both = editor.together({editor.place("a", {1, 0}, 1, true), editor.place("b", {1, 3}, 1, true)}, 1).applied(text);
+        QVERIFY2(both.contains("self.play(a.animate.scale(2).move_to([1, 0, 0]), b.animate.move_to([1, 3, 0]))"), qPrintable(both));
+        // Nor in a step from before there was such an object.
+        const QString late = scene("a = Circle()\nself.add(a)\nself.play(a.animate.scale(2))\nb = Square()\nself.add(b)");
+        const Scene lateScene = Scene::read(late);
+        const Editor other(late, lateScene);
+        const Scene after = Scene::read(other.together({other.paint("a", "RED", 1, true), other.paint("b", "RED", 1, true)}, 1).applied(late));
+        QCOMPARE(after.understoodSteps(), int(after.steps.size()));
+    }
+
+    void neverMovesOneThingTwiceAtOnce() {
+        const QString text = scene("r = Circle(radius=2)\nd = Dot().move_to([2, 0, 0])\ns = Square()\nself.add(r, d, s)\nself.play(MoveAlongPath(d, r), s.animate.scale(2))");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        const QString both = editor.together({editor.place("d", {5, 0}, 1, true), editor.place("s", {1, 0}, 1, true)}, 1).applied(text);
+        QCOMPARE(both.count("self.play"), 2);
+        QCOMPARE(Scene::read(both).understoodSteps(), 6);
+        QVERIFY(!Scene::read(scene("a = Dot()\nself.play(a.animate.shift(UP), a.animate.shift(LEFT))")).steps.last().understood);
+    }
+
+    void refusesWhatWouldChaseItself() {
+        const QString text = scene("t = Triangle()\nd = Dot().move_to([3, 0, 0])\nself.add(t, d)\nt.add_updater(lambda m: m.move_to(d.get_center() + [1, 0, 0]))");
+        QVERIFY(!Editor(text, Scene::read(text)).follow("d", "t", 0).error.isEmpty());
+        QVERIFY(!Scene::read(text + "        self.play(MoveAlongPath(d, t))\n").steps.last().understood);
+        const Scene ring = Scene::read(text + "        d.add_updater(lambda m: m.move_to(t.get_center()))\n");
+        QCOMPARE(carriedBy(ring.at(0), "t").size(), 2);
+    }
+
+    void bringsNothingInThereAndBack() {
+        const QString text = scene("c = Circle()\nself.play(Create(c))\nself.play(Rotate(c, PI))");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        QVERIFY(editor.setPace(1, "there_and_back").pieces.isEmpty());
+        QVERIFY(editor.setPace(2, "there_and_back").applied(text).contains("Rotate(c, PI, rate_func=there_and_back)"));
+        QVERIFY(!Scene::read(scene("c = Circle()\nself.play(Create(c, rate_func=there_and_back))")).steps.last().understood);
+    }
+
+    void movesAStepBeforeAPauseAlone() {
+        // What stands before the pause wasn't written for it.
+        const QString text = scene("a = Circle()\nself.add(a)\nself.wait()\nb = Square()\nself.play(Create(b), a.animate.shift(UP))");
+        const QString moved = Editor(text, Scene::read(text)).moveStep(4, -1).applied(text);
+        QVERIFY2(moved.contains("self.add(a)\n        b = Square()\n        self.play(Create(b), a.animate.shift(UP))\n        self.wait()"), qPrintable(moved));
+        // Nor does what both need go away with the first.
+        const QString two = scene("a = Circle()\nself.play(a.animate.scale(2))\nself.play(a.animate.shift(UP))");
+        const QString swapped = Editor(two, Scene::read(two)).moveStep(2, -1).applied(two);
+        QVERIFY2(swapped.contains("a = Circle()\n        self.play(a.animate.shift(UP))\n        self.play(a.animate.scale(2))"), qPrintable(swapped));
+    }
+
+    void drawsWhatIsAttachedInItsPlace() {
+        const QString text = scene("d = Dot()\nr = Rectangle(width=3, height=1).move_to([2, 1, 0])\nr.add_updater(lambda m: m.move_to(d.get_center() + [2, 1, 0]))\nself.add(d)\nself.play(Create(r, rate_func=linear))");
+        // As far as Manim has it by then: along the top, from the right.
+        const QRectF box = Scene::read(text).at(0.125).objects.value("r").bounds();
+        QVERIFY(near(box.center(), {2.75, 1.5}));
+        QVERIFY(qAbs(box.width() - 1.5) < 0.01);
+    }
+
+    void leavesAnObjectWhoseEntranceIsDeleted() {
+        const QString text = scene("a = Circle()\nself.play(Create(a))\nself.wait()");
+        QVERIFY(Editor(text, Scene::read(text)).removeStep(1).applied(text).contains("self.add(a)\n        self.wait()"));
+    }
+
+    void duplicatesWhatWasTurned() {
+        const QString text = scene("a = Rectangle()\nnp2 = Dot()\nself.add(a, np2)\nself.play(Rotate(a, PI / 2))\nself.play(Transform(np2, a))");
+        const Scene s = Scene::read(text);
+        QStringList made;
+        QVERIFY(Editor(text, s).duplicate({"a"}, 1, &made).applied(text).contains("a2 = Rectangle().rotate(PI / 2).move_to("));
+        QVERIFY(!Editor(text, s).duplicate({"np2"}, 2, &made).error.isEmpty());
+        made.clear();
+        Editor(text, s).duplicate({"np2"}, 1, &made);
+        QVERIFY(made != QStringList{"np"});
+    }
+
+    void tellsOneUseOfANameFromAnother() {
+        // Defined again, it is the later one that is changed.
+        const QString twice = scene("shape = Circle()\nself.play(Create(shape))\nself.play(FadeOut(shape))\nshape = Square()\nself.play(Create(shape))");
+        const Scene both = Scene::read(twice);
+        const Editor again(twice, both);
+        QVERIFY(again.setArgument("shape", "side_length", "3", 3).applied(twice).contains("Square(side_length=3)"));
+        QVERIFY(again.setArgument("shape", "radius", "3", 1).applied(twice).contains("Circle(radius=3)"));
+        // What a lambda calls m isn't the object m, nor is a word in a text.
+        const QString other = scene("m = Dot()\ndot = Dot()\nlabel = Text(\"dot m\")\nself.add(m, dot, label)\nlabel.add_updater(lambda m: m.move_to(dot.get_center() + [0, 1, 0]))");
+        const QString left = Editor(other, Scene::read(other)).removeObjects({"m"}).applied(other);
+        QVERIFY2(left.contains("add_updater") && left.contains("self.add(dot, label)") && !left.contains("m = Dot()\n        dot = Dot().."), qPrintable(left));
+        QVERIFY(!left.contains("        m = "));
+    }
+
+    void showsEachOfSeveralThatFade() {
+        const QString text = scene("a = Circle()\nb = Square()\nself.play(FadeIn(a, b, shift=UP))\nself.wait()\nself.play(FadeOut(a, b))");
+        const Scene s = Scene::read(text);
+        QCOMPARE(s.at(1).shown, (QStringList{"a", "b"}));
+        QCOMPARE(s.at(3).shown, QStringList());
+        const QString one = Editor(text, s).removeObjects({"a"}).applied(text);
+        QVERIFY2(one.contains("FadeIn(b, shift=UP)") && one.contains("FadeOut(b)"), qPrintable(one));
+        QCOMPARE(Editor(text, s).setPace(2, "linear").applied(text).count("rate_func"), 1);
+        const QString swapped = Editor(text, s).setAnimation(2, 0, "GrowFromCenter").applied(text);
+        QVERIFY2(swapped.contains("self.play(GrowFromCenter(a), GrowFromCenter(b))"), qPrintable(swapped));
+        QVERIFY(!Scene::read(scene("a = Circle()\nself.play(GrowFromCenter(a, shift=UP))")).steps.last().understood);
+    }
+
+    void placesByEdgesAndPoints_data() {
+        QTest::addColumn<QString>("made");
+        QTest::addColumn<QPointF>("where");
+        // As measured in Manim.
+        QTest::newRow("aligned") << "Dot().next_to(a, DOWN, aligned_edge=LEFT)" << QPointF(-0.92, -1.33);
+        QTest::newRow("rotate") << "Square().rotate(PI / 2, about_point=[3, 0, 0])" << QPointF(3, -3);
+        QTest::newRow("scale") << "Dot(RIGHT).scale(2, about_point=ORIGIN)" << QPointF(2, 0);
+        QTest::newRow("move_to") << "Square().move_to([1, 0, 0], aligned_edge=LEFT)" << QPointF(2, 0);
+    }
+    void placesByEdgesAndPoints() {
+        QFETCH(QString, made);
+        QFETCH(QPointF, where);
+        const Scene s = Scene::read(scene("a = Square()\nb = " + made + "\nself.add(a, b)"));
+        const QPointF at = center(s, "b", 0);
+        QVERIFY2(near(at, where), qPrintable(QString("%1 %2").arg(at.x()).arg(at.y())));
+        QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        QVERIFY(!Scene::read(scene("a = Square().rotate(PI, about_edge=LEFT)")).steps[0].understood);
+    }
+
+    void correctsOnlyWhatDecides() {
+        const auto after = [](const QString &text, auto change) { return change(Editor(text, Scene::read(text))).applied(text); };
+        const QString scaled = scene("a = Dot([1, 0, 0])\nself.add(a)\nself.play(a.animate.scale(2, about_point=ORIGIN))");
+        QVERIFY(after(scaled, [](const Editor &e) { return e.resize("a", 1.5, 1.5, 1, true); }).contains(".scale(2, about_point=ORIGIN).scale(1.5))"));
+        const QString moved = scene("a = Circle()\nself.add(a)\nself.play(a.animate.move_to(ORIGIN).shift(UP))");
+        QVERIFY(near(center(Scene::read(after(moved, [](const Editor &e) { return e.place("a", {2, 1}, 1, true); })), "a", 1), {2, 1}));
+        const QString filled = scene("a = Circle().set_fill(BLUE, 0.5)\nself.add(a)");
+        QVERIFY(after(filled, [](const Editor &e) { return e.style("a", "set_fill", "opacity", 0.8, 0, false); }).contains("set_fill(BLUE, 0.8)"));
+        QVERIFY(after(filled, [](const Editor &e) { return e.paint("a", "RED", 0, false); }).contains("set_fill(BLUE, 0.5).set_color(RED)"));
+        const QString apart = scene("a = Circle(fill_color=RED, stroke_color=WHITE)\nself.add(a)");
+        QVERIFY(after(apart, [](const Editor &e) { return e.paint("a", "GREEN", 0, false); }).contains("stroke_color=WHITE).set_color(GREEN)"));
+        const QString bracketed = scene("a = (Circle())\nself.add(a)\nself.wait(frozen_frame=False)");
+        QVERIFY(after(bracketed, [](const Editor &e) { return e.paint("a", "GREEN", 0, false); }).contains("a = (Circle(color=GREEN))"));
+        QVERIFY(after(bracketed, [](const Editor &e) { return e.setDuration(2, 2); }).contains("self.wait(2, frozen_frame=False)"));
+    }
+
+    void keepsALabelBesideWhatIsMoved() {
+        const QString text = scene("d = Dot()\nt = Text(\"P\").move_to([0, 1, 0])\nself.add(d, t)\nt.add_updater(lambda m: m.move_to(d.get_center() + [0, 1, 0]))\nself.wait()\nself.play(d.animate.move_to([3, 0, 0]))");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        // Manim moves nothing during a wait, so the label must be there before.
+        const QString moved = editor.withFollowers(editor.place("d", {-2, 0}, 0, false)).applied(text);
+        QVERIFY(near(center(Scene::read(moved), "t", 0.5), {-2, 1}));
+        QVERIFY(near(center(Scene::read(moved), "t", 2), {3, 1}));
+        const QString aside = editor.place("t", {1, 0}, 0.5, false).applied(text);
+        QVERIFY(near(center(Scene::read(aside), "t", 0.5), {1, 0}));
+        QVERIFY(near(center(Scene::read(aside), "t", 2), {4, 0}));
+    }
+
+    void takesAway() {
+        const QString text = scene("a = Circle()\nb = Square()\nself.add(a, b)\nself.wait()");
+        const QString gone = Editor(text, Scene::read(text)).takeAway({"a", "b"}, 1).applied(text);
+        QVERIFY(gone.contains("self.wait()\n        self.play(FadeOut(a), FadeOut(b))"));
+        QCOMPARE(Scene::read(gone).at(2).shown, QStringList());
+    }
+
+    void findsTheSceneAmongClasses() {
+        const QString text = "class Base(Scene):\n    def helper(self):\n        pass\n\n\nclass A(Base, Scene):\n    def construct(self):\n        self.wait()\n\n\nclass B(Scene):\n    def construct(self):\n        self.wait(2)\n";
+        QCOMPARE(Scene::read(text).names, (QStringList{"A", "B"}));
+        QCOMPARE(Scene::read(text, "B").duration, 2.0);
+        QVERIFY(!Scene::read(scene("a = Text(\"\")\nself.play(GrowArrow(a))")).steps.last().understood);
+        QCOMPARE(Scene::read(scene("a = Text(\"\\u2192 \\x41\")")).steps[0].node.children[1].text, QString::fromUtf8("→ A"));
+    }
+
+    void swapsAnEffectWithoutLosingWhatItIsFor() {
+        const auto swapped = [](const QString &play) {
+            const QString text = scene("a = Circle()\nb = Dot()\n" + play);
+            const Edit edit = Editor(text, Scene::read(text)).setAnimation(2, 0, "Create");
+            return edit.error.isEmpty() ? edit.applied(text) : QString("refused");
+        };
+        QVERIFY(swapped("self.play(FadeIn(a, VGroup(b)))").contains("self.play(Create(a), Create(VGroup(b)))"));
+        QVERIFY(swapped("self.play(FadeIn(Circle()))").contains("self.play(Create(Circle()))"));
+        QCOMPARE(swapped("self.play(FadeIn(a, *[Dot(), Square()]))"), QString("refused"));
+        // One made earlier has no brackets here to write in.
+        const QString named = scene("a = Circle()\nanim = Create(a)\nself.play(anim)");
+        const Scene s = Scene::read(named);
+        QVERIFY(Editor(named, s).setPace(int(s.steps.size()) - 1, "linear").pieces.isEmpty());
+    }
+
+    void addsATurnToOneAboutAPoint() {
+        const QString text = scene("a = Square().move_to([1, 0, 0])\nself.add(a)\nself.play(a.animate.rotate(PI / 2, about_point=ORIGIN))");
+        const QString turned = Editor(text, Scene::read(text)).turn("a", 15, 1, true).applied(text);
+        QVERIFY2(turned.contains("rotate(PI / 2, about_point=ORIGIN).rotate(15 * DEGREES)"), qPrintable(turned));
+        const QString again = Editor(turned, Scene::read(turned)).turn("a", 15, 1, true).applied(turned);
+        QVERIFY2(again.contains("about_point=ORIGIN).rotate(30 * DEGREES)"), qPrintable(again));
+    }
+
+    void leavesAPlaceOfItsOwnAlone() {
+        const QString text = scene("dot = Dot()\nlabel = Text(\"hi\").move_to([3, 3, 0])\nself.add(dot, label)\nself.wait(2)\nlabel.add_updater(lambda m: m.move_to(dot.get_center() + [0, 1, 0]))\nself.play(dot.animate.shift(RIGHT))");
+        const Scene s = Scene::read(text);
+        const Editor editor(text, s);
+        QVERIFY(editor.withFollowers(editor.place("dot", {2, 0}, 1, false)).applied(text).contains("move_to([3, 3, 0])"));
+    }
+
+    void choosesBetweenScenesOfOneName() {
+        const QString text = "class A(Scene):\n    def construct(self):\n        self.wait()\n\n\nclass A(Scene):\n    def construct(self):\n        self.wait(2)\n";
+        QCOMPARE(Scene::read(text, "A").duration, 1.0);
+        QCOMPARE(Scene::read(text, "A", 1).duration, 2.0);
+        QCOMPARE(Scene::read(text, "A", 1).which, 1);
+    }
+
+    void carriesALabelOfALabel() {
+        // The outer one was there first.
+        const Scene s = Scene::read(scene("a = Text(\"a\").move_to([0, 2, 0])\nb = Dot().move_to([0, 1, 0])\nc = Dot()\nself.add(a, b, c)\nb.add_updater(lambda m: m.move_to(c.get_center() + [0, 1, 0]))\n"
+                                         "a.add_updater(lambda m: m.move_to(b.get_center() + [0, 1, 0]))\nself.play(c.animate(rate_func=linear).move_to([4, 0, 0]))"));
+        QVERIFY(near(center(s, "a", 0.5), {2, 2}));
+        QVERIFY(near(center(s, "a", 1), {4, 2}));
+        QVERIFY(near(center(Scene::read(scene("line = Line(start=[-1, 0, 0], end=[1, 0, 0])\nt = Dot().move_to([0, 1, 0])\nself.add(line, t)\nt.add_updater(lambda m: m.move_to(line.get_center() + [0, 1, 0]))\nself.wait()")), "t", 0.5), {0, 1}));
     }
 };
 
