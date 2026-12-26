@@ -1,0 +1,42 @@
+#pragma once
+
+#include <QQuickPaintedItem>
+
+#include "backend.h"
+
+// Paints a scene's objects in Manim's units, for the canvas and for a still.
+void paintWorld(QPainter &painter, const World &world, const QRectF &frame);
+
+// The canvas: the frame as large as fits, and where things are in it.
+class Stage : public QQuickPaintedItem {
+    Q_OBJECT
+    Q_PROPERTY(Backend *source READ backend WRITE setBackend NOTIFY backendChanged)
+    Q_PROPERTY(QRectF frame READ frame NOTIFY frameChanged)
+    // The selected object's box, in this item's pixels.
+    Q_PROPERTY(QRectF selection READ selection NOTIFY painted)
+
+public:
+    explicit Stage(QQuickItem *parent = nullptr);
+
+    Backend *backend() const { return m_backend; }
+    void setBackend(Backend *backend);
+    QRectF frame() const;
+    QRectF selection() const;
+
+    Q_INVOKABLE QPointF toScene(QPointF point) const;
+    // The topmost object here, or nothing.
+    Q_INVOKABLE QString objectAt(QPointF point) const;
+
+    void paint(QPainter *painter) override;
+
+signals:
+    void backendChanged();
+    void frameChanged();
+    void painted();
+
+protected:
+    void geometryChange(const QRectF &now, const QRectF &before) override;
+
+private:
+    Backend *m_backend = nullptr;
+};

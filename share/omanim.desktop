@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Omanim
+Comment=Build Manim animations by hand or in code
+Comment[da]=Byg Manim-animationer i hånden eller i kode
+Exec=omanim %f
+Icon=omanim
+Terminal=false
+Categories=Graphics;Education;
+Keywords=manim;animation;math;video;
+StartupWMClass=omanim

@@ -1,0 +1,106 @@
+#pragma once
+
+#include <QColor>
+#include <QHash>
+#include <QMap>
+#include <QPainterPath>
+#include <QStringList>
+
+#include "pysource.h"
+
+// A Manim scene, read from its source and played without Manim. Positions are
+// Manim's: units from the middle of a frame 8 high, y upward.
+
+constexpr double frameHeight = 8;
+constexpr double frameWidth = frameHeight * 16 / 9;
+
+// One outline with its paint. A circle is one, a word is one per letter.
+struct Part {
+    QPainterPath path;
+    QColor stroke = Qt::white;
+    QColor fill = Qt::white;
+    double strokeOpacity = 1;
+    double fillOpacity = 0;
+    double strokeWidth = 4;
+};
+
+struct Object {
+    QString name;
+    QString kind;
+    QList<Part> parts;
+    QRectF bounds() const;
+    QPointF center() const { return bounds().center(); }
+    void transform(const QTransform &transform);
+    void moveTo(QPointF point);
+};
+
+// What is on stage at one moment.
+struct World {
+    QMap<QString, Object> objects;
+    // The names on screen, back to front.
+    QStringList shown;
+    QHash<QString, QPointF> points;
+    QHash<QString, double> numbers;
+    QHash<QString, QColor> colors;
+    QColor background = Qt::black;
+
+    void show(const QString &name);
+};
+
+struct Animation {
+    // The class (Create, FadeIn), or "animate" for `name.animate…`.
+    QString kind;
+    QString target;
+    Py::Node node;
+};
+
+struct Step {
+    enum Kind { Define, Change, Add, Remove, Play, Wait, Background, Ignored, Code };
+    Kind kind = Code;
+    int start = 0;
+    int end = 0;
+    int line = 1;
+    // The object a Define makes or a Change changes.
+    QString name;
+    // What is assigned or called.
+    Py::Node node;
+    QList<Animation> animations;
+    double begin = 0;
+    double duration = 0;
+    // Everything in it shows on the canvas as Manim would draw it.
+    bool understood = true;
+
+    bool timed() const { return kind == Play || kind == Wait; }
+    double finish() const { return begin + duration; }
+};
+
+class Scene {
+public:
+    // Reads the scene called name, or the first when there is none.
+    static Scene read(const QString &source, const QString &name = {});
+
+    // Every class in the file that is a scene.
+    QStringList names;
+    QString name;
+    QList<Step> steps;
+    // Set when the text can't be read at all; then there are no steps.
+    Py::Problem problem;
+    double duration = 0;
+    // Where a first statement goes, and the indentation it needs.
+    int bodyStart = -1;
+    QString indent;
+
+    World at(double time) const;
+    const Step *definition(const QString &object) const;
+    int understoodSteps() const;
+};
+
+// What each kind of object calls its arguments when they are given in order.
+QStringList positionalNames(const QString &kind);
+bool isKnownKind(const QString &kind);
+// An argument of a constructor, by name or by place, or null.
+const Py::Node *constructorArgument(const Py::Node &constructor, const QString &name);
+// The constructor under a chain of methods: Circle(…) in Circle(…).shift(UP).
+const Py::Node *chainRoot(const Py::Node &node);
+// The method calls of a chain, first to last.
+QList<const Py::Node *> chainCalls(const Py::Node &node);

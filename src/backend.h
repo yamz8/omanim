@@ -1,0 +1,182 @@
+#pragma once
+
+#include <QFileSystemWatcher>
+#include <QObject>
+#include <QPointer>
+#include <QQuickTextDocument>
+#include <QTextDocument>
+#include <QTimer>
+#include <QVariantList>
+
+#include "edits.h"
+#include "filepicker.h"
+#include "highlighter.h"
+#include "manim.h"
+#include "scene.h"
+
+// The open file. Its text is the one truth: the canvas, the timeline and the
+// properties are read from it, and what they change they change in it, so one
+// undo covers them all.
+class Backend : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(QString fileName READ fileName NOTIFY fileChanged)
+    Q_PROPERTY(bool untitled READ untitled NOTIFY fileChanged)
+    Q_PROPERTY(bool dirty READ dirty NOTIFY fileChanged)
+    // The file changed on disk while there is unsaved work here.
+    Q_PROPERTY(bool conflict READ conflict NOTIFY fileChanged)
+    Q_PROPERTY(QStringList sceneNames READ sceneNames NOTIFY sceneChanged)
+    Q_PROPERTY(QString sceneName READ sceneName WRITE setSceneName NOTIFY sceneChanged)
+    // Why the canvas can't follow the text just now, or nothing.
+    Q_PROPERTY(QString problem READ problem NOTIFY sceneChanged)
+    Q_PROPERTY(int problemLine READ problemLine NOTIFY sceneChanged)
+    // Steps only Manim can show.
+    Q_PROPERTY(int codeSteps READ codeSteps NOTIFY sceneChanged)
+    Q_PROPERTY(QVariantList timeline READ timeline NOTIFY sceneChanged)
+    Q_PROPERTY(double duration READ duration NOTIFY sceneChanged)
+    Q_PROPERTY(double time READ time WRITE setTime NOTIFY stageChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
+    Q_PROPERTY(bool animating READ animating WRITE setAnimating NOTIFY animatingChanged)
+    Q_PROPERTY(QString selected READ selected WRITE select NOTIFY selectionChanged)
+    Q_PROPERTY(int selectedStep READ selectedStep WRITE selectStep NOTIFY selectionChanged)
+    Q_PROPERTY(QVariantMap properties READ properties NOTIFY selectionChanged)
+    Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
+    Q_PROPERTY(bool canRedo READ canRedo NOTIFY undoChanged)
+    Q_PROPERTY(Manim *manim READ manim CONSTANT)
+
+public:
+    Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent = nullptr);
+
+    QString fileName() const;
+    QString path() const { return m_path; }
+    bool untitled() const { return m_path.isEmpty(); }
+    bool dirty() const { return m_dirty; }
+    bool conflict() const { return m_conflict; }
+    QStringList sceneNames() const { return m_scene.names; }
+    QString sceneName() const { return m_scene.name; }
+    void setSceneName(const QString &name);
+    QString problem() const { return m_problem.message; }
+    int problemLine() const { return m_problem.line; }
+    int codeSteps() const { return int(m_scene.steps.size()) - m_scene.understoodSteps(); }
+    QVariantList timeline() const;
+    double duration() const { return m_scene.duration; }
+    double time() const { return m_time; }
+    void setTime(double time);
+    bool playing() const { return m_playing; }
+    bool animating() const { return m_animating; }
+    void setAnimating(bool animating);
+    QString selected() const { return m_selected; }
+    void select(const QString &name);
+    int selectedStep() const { return m_selectedStep; }
+    void selectStep(int step);
+    QVariantMap properties() const;
+    bool canUndo() const { return m_document && m_document->isUndoAvailable(); }
+    bool canRedo() const { return m_document && m_document->isRedoAvailable(); }
+    Manim *manim() const { return m_manim; }
+
+    const World &world() const { return m_world; }
+    QString source() const { return m_source; }
+
+    Q_INVOKABLE void attach(QQuickTextDocument *document);
+    Q_INVOKABLE void open(const QString &path);
+    Q_INVOKABLE void openDialog();
+    Q_INVOKABLE void newFile();
+    Q_INVOKABLE void save();
+    Q_INVOKABLE void saveAs();
+    Q_INVOKABLE void reload();
+    Q_INVOKABLE void keepMine();
+
+    Q_INVOKABLE void togglePlaying();
+    // Moves a playing scene on by this many seconds.
+    Q_INVOKABLE void advance(double seconds);
+    // To the start or end of the step before or after the playhead.
+    Q_INVOKABLE void jump(int direction);
+
+    Q_INVOKABLE void addObject(const QString &kind, QPointF at);
+    Q_INVOKABLE void addWait();
+    // `follows` joins it to the change before, so a drag is one undo.
+    Q_INVOKABLE void place(const QString &name, QPointF to, bool follows);
+    Q_INVOKABLE void nudge(double x, double y);
+    Q_INVOKABLE void resize(double factor);
+    Q_INVOKABLE void turn(double degrees);
+    Q_INVOKABLE void paint(const QString &color);
+    Q_INVOKABLE bool setProperty(const QString &key, const QString &value);
+    Q_INVOKABLE void bringIn(const QString &name);
+    // The selected step, or else the selected object.
+    Q_INVOKABLE void removeSelected();
+    Q_INVOKABLE void selectNext(int direction);
+    Q_INVOKABLE void setStepDuration(int step, double seconds, bool follows);
+    Q_INVOKABLE void setStepAnimation(int step, int animation, const QString &kind);
+    Q_INVOKABLE void moveStep(int direction);
+    Q_INVOKABLE void joinPrevious();
+    Q_INVOKABLE void undo();
+    Q_INVOKABLE void redo();
+
+    Q_INVOKABLE void preview();
+    Q_INVOKABLE void exportDialog(const QString &format, const QString &quality);
+
+    // For the code view.
+    Q_INVOKABLE int lineOf(int position) const;
+    Q_INVOKABLE int positionOfLine(int line) const;
+    Q_INVOKABLE int lineCount() const { return m_document->blockCount(); }
+    Q_INVOKABLE int newline(int start, int end);
+    Q_INVOKABLE int indent(int start, int end, bool out);
+
+signals:
+    void fileChanged();
+    void sceneChanged();
+    void stageChanged();
+    void selectionChanged();
+    void playingChanged();
+    void animatingChanged();
+    void undoChanged();
+    // A word to the user that goes away by itself.
+    void said(const QString &message);
+    void saved();
+    void saveDismissed();
+
+private:
+    void follow(QTextDocument *document);
+    void read();
+    void refreshWorld();
+    bool apply(const Edit &edit, bool follows = false);
+    bool editable();
+    void load(const QString &path, const QByteArray &bytes);
+    void setText(const QString &text);
+    bool write(const QString &path);
+    void watch();
+    void diskChanged();
+    // Lands the playhead on a whole step before the object is changed.
+    void settle(const QString &name);
+    Editor editor() const { return Editor(m_source, m_scene); }
+    void renderTo(const QString &output, const QString &format, const QString &quality);
+
+    FilePicker *m_picker;
+    Manim *m_manim;
+    Theme *m_theme;
+    // The code view's own, once there is one: Qt Quick frees a document it is
+    // lent, so it has to be this way round.
+    QPointer<QTextDocument> m_document;
+    QFileSystemWatcher m_watcher;
+    QTimer m_diskSettled;
+
+    QString m_path;
+    QByteArray m_onDisk;
+    bool m_dirty = false;
+    bool m_conflict = false;
+    bool m_crlf = false;
+
+    QString m_source;
+    QString m_wantedScene;
+    Scene m_scene;
+    Py::Problem m_problem;
+    World m_world;
+    double m_time = 0;
+    bool m_playing = false;
+    bool m_animating = false;
+    QString m_selected;
+    int m_selectedStep = -1;
+
+    enum class Saving { Nothing, Scene, Film };
+    Saving m_saving = Saving::Nothing;
+    QString m_exportFormat, m_exportQuality;
+};

@@ -1,0 +1,16 @@
+---
+name: omanim
+description: Check, draw and render Manim scenes with Omanim's command line. Use when asked to make or change a Manim animation, or to see what a scene file looks like at some moment, on a computer with Omanim installed.
+---
+
+# Omanim
+
+A scene is an ordinary Manim Community `.py` file. Write or edit it as text, then:
+
+- `omanim check scene.py --json` lists its scenes and its steps with their times. A step with `"onCanvas": false` uses something only Manim can draw; it still renders.
+- `omanim frame scene.py --at 2.5 -o frame.png` draws one moment at once, without Manim. Look at the picture before rendering.
+- `omanim render scene.py -o film.mp4 --quality l` renders with Manim, which runs the file's Python. Leave `--quality` out for 1080p. `.gif`, `.mov` (transparent) and `.png` (the last frame) work too.
+
+Each exits 0, or 1 with the reason on stderr. `--scene Name` picks one of several scenes.
+
+To stay editable on Omanim's canvas, put one statement on each line of `construct()`: `circle = Circle(radius=1, color=BLUE).move_to([2, 0, 0])`, then `self.play(Create(circle), run_time=1)`, `self.play(circle.animate.move_to([0, 1, 0]))`, `self.wait(1)`. The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text and MathTypst. Write equations with `MathTypst("x^2 + y^2")`, in Typst's syntax; it needs no LaTeX.
