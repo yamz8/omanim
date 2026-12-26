@@ -20,6 +20,8 @@ Drag a corner to size a shape, or an end of a line or arrow to point it somewher
 
 Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. What is written together belongs together: `1/2x` is one over 2x, and `1/2 x` is half of x. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
 
+`C` shows the code beside the canvas. Drag the line between them to give either more room, and double-click it to put it back.
+
 On the timeline, drag a step to another place, or its right edge to change how long it takes. The panel sets its pace: smooth, even, or there and back. `[` and `]` move it too, and `J` plays it together with the one before. Ctrl and the mouse wheel zoom it. The keys work on the step you click, or else on the one at the playhead.
 
 Each change touches only the characters it has to. Comments, loops and everything else you wrote stay as they are, and one undo covers the canvas and the code. If the file changes in another editor, Omanim follows, and asks first if you have unsaved changes.

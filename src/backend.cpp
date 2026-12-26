@@ -348,6 +348,7 @@ void Backend::setSceneName(const QString &name) {
     emit sceneChanged();
     refreshWorld();
     emit selectionChanged();
+    emit opened();
 }
 
 QVariantList Backend::timeline() const {
@@ -397,6 +398,18 @@ void Backend::togglePlaying() {
     emit playingChanged();
     if (!m_playing)
         emit selectionChanged();
+}
+
+void Backend::showWork() {
+    double time = m_scene.duration;
+    if (m_scene.at(time).shown.isEmpty()) {
+        // All of it left at the end: just before the last of it does.
+        time = 0;
+        for (const Step &step : m_scene.steps)
+            if (step.timed() && !m_scene.at(step.begin).shown.isEmpty())
+                time = step.begin;
+    }
+    setTime(time);
 }
 
 void Backend::advance(double seconds) {
@@ -1657,6 +1670,7 @@ void Backend::open(const QString &path) {
         return;
     }
     load(absolute, bytes);
+    emit opened();
 }
 
 void Backend::openDialog() { m_picker->openScene(m_path.isEmpty() ? QDir::homePath() : QFileInfo(m_path).absolutePath()); }

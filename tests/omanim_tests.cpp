@@ -835,6 +835,43 @@ private slots:
         QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
     }
 
+    void windowOpensWhereTheWorkIs() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        const auto scene = [&](const char *name, const QByteArray &body) {
+            const QString path = opened.dir.path() + '/' + name;
+            if (!write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        c = Circle()\n        self.play(Create(c))\n" + body))
+                qFatal("no file");
+            backend.open(path);
+        };
+        scene("a.py", "        self.wait(1)\n");
+        QCOMPARE(backend.time(), 2.0);
+        // Where all of it leaves at the end, just before it does.
+        scene("b.py", "        self.wait(1)\n        self.play(FadeOut(c))\n        self.wait(1)\n");
+        QCOMPARE(backend.time(), 2.0);
+        QVERIFY(!backend.world().shown.isEmpty());
+
+        // The line beside the code moves with the hand, and back on its own.
+        window->resize(1200, 780);
+        QTest::keyClick(window, Qt::Key_C);
+        auto *divider = item(window->contentItem(), "divider");
+        QVERIFY(divider);
+        QTRY_VERIFY(divider->isVisible() && window->width() == 1200);
+        QTest::qWait(50);
+        const auto edge = [&] { return divider->mapToScene({4, 300}).toPoint(); };
+        const QPoint from = edge();
+        QTest::mousePress(window, Qt::LeftButton, {}, from);
+        QTest::mouseMove(window, from - QPoint(60, 0));
+        QTest::mouseMove(window, from - QPoint(120, 0));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, from - QPoint(120, 0));
+        QTRY_VERIFY2(std::abs(edge().x() - (from.x() - 120)) <= 2, qPrintable(QString::number(edge().x() - from.x())));
+        QTest::mouseDClick(window, Qt::LeftButton, {}, edge());
+        QTRY_COMPARE(edge(), from);
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
     void windowKeepsThingsTogether() {
         Opened opened;
         QVERIFY(opened.stage);

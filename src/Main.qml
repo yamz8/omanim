@@ -42,8 +42,12 @@ ApplicationWindow {
     // The panel stands beside the canvas, or under it where that leaves the
     // canvas a good deal larger, as in half of a screen.
     readonly property bool stacked: Math.min(roomAcross, (roomDown - 2 * gap - panelHeight) * 16 / 9)
-        > 1.15 * Math.min(roomAcross - (showCode ? codeWidth : panelLeast), (roomDown - 2 * gap) * 16 / 9)
-    readonly property real codeWidth: Math.max(360, Math.min(620, width * 0.4))
+        > 1.15 * Math.min(roomAcross - (showCode ? codeUsual : panelLeast), (roomDown - 2 * gap) * 16 / 9)
+    readonly property real codeUsual: Math.max(360, Math.min(620, width * 0.4))
+    // The line between the canvas and the code can be dragged.
+    property real codeShare: 0
+    readonly property real codeWidth: Math.round(Math.max(Math.min(320, width * 0.5), Math.min(width - shelfWidth - 280,
+        codeShare > 0 ? codeShare * width : codeUsual)))
     // Across, what the canvas can't fill, being as wide as it is high, goes to
     // the panel rather than lie bare on both sides.
     readonly property real panelWidth: showCode ? codeWidth
@@ -161,6 +165,7 @@ ApplicationWindow {
         function onSaid(message) { toast.show(message) }
         // What it said no to is put right, and the film is of an older scene.
         function onSceneChanged() { toast.opacity = 0; win.closeFilm() }
+        function onOpened() { backend.showWork() }
         function onSaved() { win.goOn() }
         function onSaveDismissed() { win.afterwards = null }
         function onFileChanged() { if (backend.conflict && !conflict.opened) conflict.open() }
@@ -177,6 +182,9 @@ ApplicationWindow {
         function onFailed() { failure.open() }
         function onChanged() { if (backend.manim.installed && setup.opened) setup.close() }
     }
+
+    // The file it was started with was there before the window.
+    Component.onCompleted: backend.showWork()
 
     FrameAnimation {
         running: backend.playing
@@ -639,7 +647,7 @@ ApplicationWindow {
                         anchors.top: parent.top
                         width: win.stacked ? parent.width : 1
                         height: win.stacked ? 1 : parent.height
-                        color: Qt.alpha(theme.foreground, 0.12)
+                        color: divider.containsMouse || divider.pressed ? theme.accent : Qt.alpha(theme.foreground, 0.12)
                     }
 
                     StackLayout {
@@ -655,6 +663,26 @@ ApplicationWindow {
                             id: code
                             onDone: win.home()
                         }
+                    }
+                    MouseArea {
+                        id: divider
+                        objectName: "divider"
+                        visible: win.showCode && !win.stacked
+                        anchors.left: parent.left
+                        anchors.leftMargin: -4
+                        width: 9
+                        height: parent.height
+                        hoverEnabled: true
+                        preventStealing: true
+                        cursorShape: Qt.SplitHCursor
+                        onPositionChanged: mouse => {
+                            if (!pressed)
+                                return
+                            const x = mapToItem(null, mouse.x, 0).x
+                            win.codeShare = (win.rightToLeft ? x : win.width - x) / win.width
+                        }
+                        // As wide as it comes.
+                        onDoubleClicked: win.codeShare = 0
                     }
                 }
             }

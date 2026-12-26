@@ -94,6 +94,8 @@ public:
     Q_INVOKABLE void keepMine();
 
     Q_INVOKABLE void togglePlaying();
+    // To the last moment with something on screen: what one would go on from.
+    Q_INVOKABLE void showWork();
     // Moves a playing scene on by this many seconds.
     Q_INVOKABLE void advance(double seconds);
     // To the start or end of the step before or after the playhead.
@@ -186,6 +188,8 @@ signals:
     void undoChanged();
     // A word to the user that goes away by itself.
     void said(const QString &message);
+    // Another file or scene is here, to be shown where its work is.
+    void opened();
     void saved();
     void saveDismissed();
 
