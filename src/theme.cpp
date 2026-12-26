@@ -191,13 +191,14 @@ QColor Theme::accentForeground() const {
 
 QColor Theme::secondary() const {
     const QColor f = foreground(), b = background();
-    // As quiet as still reads easily on this background: WCAG's 4.5 to 1,
+    // As quiet as still reads easily on this background, and on a step's or
+    // a field's, which lie between: a little over WCAG's 4.5 to 1,
     // or the foreground itself where a theme has no more than that.
     for (double share = .62; share < 1; share += .04) {
         auto mix = [share](int over, int under) { return qRound(over * share + under * (1 - share)); };
         const QColor color(mix(f.red(), b.red()), mix(f.green(), b.green()), mix(f.blue(), b.blue()));
         const double one = luminance(color) + .05, other = luminance(b) + .05;
-        if (std::max(one, other) / std::min(one, other) >= 4.5)
+        if (std::max(one, other) / std::min(one, other) >= 5.5)
             return color;
     }
     return f;

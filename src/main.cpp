@@ -95,7 +95,8 @@ int main(int argc, char *argv[]) {
         QTimer::singleShot(800 + keys.size() * 300 + delay, &app, [&engine, shot] {
             if (auto *window = qobject_cast<QQuickWindow *>(engine.rootObjects().constFirst()))
                 window->grabWindow().save(shot);
-            QCoreApplication::quit();
+            // Not quit(), which asks about what the keys changed.
+            QCoreApplication::exit();
         });
     }
 

@@ -87,12 +87,14 @@ Item {
                 Layout.fillWidth: true
                 Label {
                     objectName: "kind"
+                    Layout.alignment: Qt.AlignBaseline
                     text: inspector.kinds[inspector.what.kind] || ""
                     font.pixelSize: theme.textSize + 4
                     font.bold: true
                 }
                 Label {
                     Layout.fillWidth: true
+                    Layout.alignment: Qt.AlignBaseline
                     text: inspector.what.name || ""
                     font.family: "monospace"
                     font.pixelSize: theme.textSize
@@ -106,7 +108,7 @@ Item {
                 visible: inspector.type === "object"
                 Layout.fillWidth: true
                 // Under the canvas a value stands by its name, several in a row.
-                columns: inspector.wide ? Math.max(2, Math.floor(inspector.width / 170)) : 2
+                columns: inspector.wide ? Math.max(2, 2 * Math.floor(inspector.width / 340)) : 2
                 uniformCellWidths: true
                 columnSpacing: inspector.wide ? 24 : 16
                 rowSpacing: 6

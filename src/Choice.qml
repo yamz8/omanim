@@ -29,6 +29,8 @@ ComboBox {
         elide: Text.ElideRight
     }
     indicator: Rectangle {
+        LayoutMirroring.enabled: false
+        LayoutMirroring.childrenInherit: true
         x: choice.mirrored ? 11 : choice.width - width - 11
         y: (choice.height - height) / 2 - 2
         width: 6

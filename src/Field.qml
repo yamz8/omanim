@@ -26,6 +26,7 @@ GridLayout {
 
     Label {
         visible: field.label !== ""
+        Layout.alignment: Qt.AlignBaseline
         Layout.fillWidth: true
         text: field.label
         color: theme.secondary
@@ -39,6 +40,7 @@ GridLayout {
         Layout.fillWidth: field.wide
         Layout.preferredWidth: field.room
         Layout.preferredHeight: 32
+        Layout.alignment: Qt.AlignBaseline
         leftPadding: 10
         rightPadding: 10
         clip: true
@@ -52,6 +54,10 @@ GridLayout {
         verticalAlignment: TextInput.AlignVCenter
         font.pixelSize: theme.textSize + 1
         font.family: field.wide ? "monospace" : "sans-serif"
+
+        // At rest it shows how the value begins, not how it ends.
+        onTextChanged: if (!activeFocus) cursorPosition = 0
+        Component.onCompleted: cursorPosition = 0
 
         // What was typed and refused, which stays to be put right.
         property string refused: ""
@@ -80,6 +86,7 @@ GridLayout {
             }
             const typed = text, again = refused
             restore()
+            cursorPosition = 0
             if (typed !== field.value && typed !== again && field.editable && meant === field.subject)
                 field.commit(typed)
         }

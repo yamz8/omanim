@@ -282,32 +282,50 @@ ApplicationWindow {
                 Layout.rightMargin: win.edge
                 spacing: 4
 
-                Label {
-                    objectName: "fileName"
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.maximumWidth: Math.ceil(implicitWidth)
-                    text: (backend.dirty ? "• " : "") + backend.fileName
-                    font.pixelSize: theme.textSize + 2
-                    font.bold: true
-                    elide: Text.ElideRight
-                    horizontalAlignment: Text.AlignLeft
+                    spacing: 0
+                    Label {
+                        objectName: "fileName"
+                        Layout.alignment: Qt.AlignBaseline
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Math.min(48, implicitWidth)
+                        Layout.maximumWidth: Math.ceil(implicitWidth)
+                        text: backend.fileName
+                        font.pixelSize: theme.textSize + 2
+                        font.bold: true
+                        elide: Text.ElideRight
+                        horizontalAlignment: Text.AlignLeft
+                    }
+                    // Unsaved: its place is kept, so that nothing moves for it.
+                    Label {
+                        Layout.alignment: Qt.AlignBaseline
+                        Layout.preferredWidth: 16
+                        horizontalAlignment: Text.AlignHCenter
+                        text: "•"
+                        opacity: backend.dirty ? 1 : 0
+                        font.pixelSize: theme.textSize + 2
+                        font.bold: true
+                    }
+                    // Where the playhead is, and how long it all takes.
+                    Label {
+                        visible: win.width > 640
+                        Layout.alignment: Qt.AlignBaseline
+                        text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
+                                              .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
+                        font.pixelSize: theme.textSize
+                        color: theme.secondary
+                    }
+                    Item { Layout.fillWidth: true }
                 }
-                // Where the playhead is, and how long it all takes.
-                Label {
-                    visible: win.width > 640
-                    Layout.fillWidth: true
-                    Layout.leftMargin: 10
-                    text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
-                                          .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
-                    font.pixelSize: theme.textSize
-                    color: theme.secondary
-                    horizontalAlignment: Text.AlignLeft
-                }
-                Item { visible: win.width <= 640; Layout.fillWidth: true }
                 Choice {
                     onDone: win.home()
                     visible: backend.sceneNames.length > 1
-                    implicitWidth: 180
+                    // It gives way before the words beside it do.
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 64
+                    Layout.preferredWidth: 180
+                    Layout.maximumWidth: 180
                     model: backend.sceneNames
                     currentIndex: backend.sceneNames.indexOf(backend.sceneName)
                     onActivated: at => backend.sceneName = backend.sceneNames[at]
@@ -502,16 +520,26 @@ ApplicationWindow {
                             // How far from its middle a box's handles are. They
                             // leave something small room to be dragged itself.
                             function hold(size) { return Math.max(size / 2 + 6, 22) }
+                            // On whole pixels, and in the frame's edge for what
+                            // reaches past it, as a number plane does.
+                            function around(box, alone) {
+                                const across = alone ? hold(box.width) : box.width / 2 + 6, up = alone ? hold(box.height) : box.height / 2 + 6
+                                const x = box.x + box.width / 2, y = box.y + box.height / 2, frame = stage.frame
+                                const left = Math.round(Math.max(frame.x + 6, x - across)), top = Math.round(Math.max(frame.y + 6, y - up))
+                                return Qt.rect(left, top, Math.max(12, Math.round(Math.min(frame.x + frame.width - 6, x + across)) - left),
+                                               Math.max(12, Math.round(Math.min(frame.y + frame.height - 6, y + up)) - top))
+                            }
 
                             Repeater {
                                 model: marks.boxes
                                 delegate: Rectangle {
                                     required property var modelData
                                     visible: marks.ends.length === 0
-                                    width: marks.boxes.length === 1 ? 2 * marks.hold(modelData.width) : modelData.width + 12
-                                    height: marks.boxes.length === 1 ? 2 * marks.hold(modelData.height) : modelData.height + 12
-                                    x: Math.round(modelData.x + modelData.width / 2 - width / 2)
-                                    y: Math.round(modelData.y + modelData.height / 2 - height / 2)
+                                    readonly property rect drawn: marks.around(modelData, marks.boxes.length === 1)
+                                    x: drawn.x
+                                    y: drawn.y
+                                    width: drawn.width
+                                    height: drawn.height
                                     color: "transparent"
                                     border.width: marks.boxes.length === 1 ? 2 : 1
                                     border.color: theme.accent
@@ -527,16 +555,23 @@ ApplicationWindow {
                                     readonly property rect box: marks.boxes.length === 1 ? marks.boxes[0] : Qt.rect(0, 0, 0, 0)
                                     objectName: "corner" + modelData[0] + modelData[1]
                                     visible: marks.one.kind !== undefined && marks.ends.length === 0 && marks.one.kind !== "Line" && marks.one.kind !== "Arrow"
-                                    at: Qt.point(box.x + box.width / 2 + modelData[0] * marks.hold(box.width), box.y + box.height / 2 + modelData[1] * marks.hold(box.height))
+                                    readonly property rect drawn: marks.around(box, true)
+                                    // In the middle of the line it sits on.
+                                    at: Qt.point(modelData[0] < 0 ? drawn.x + 1 : drawn.x + drawn.width - 1, modelData[1] < 0 ? drawn.y + 1 : drawn.y + drawn.height - 1)
                                     shape: modelData[0] === modelData[1] ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
                                     // As it was when the drag began: it grows by
                                     // as much as the hand has moved since.
                                     property rect first
-                                    onHeld: first = box
+                                    // Held at the frame's edge, it is short of the corner it stands for.
+                                    property size short_
+                                    onHeld: {
+                                        first = box
+                                        short_ = Qt.size(marks.hold(box.width) - Math.abs(at.x - box.x - box.width / 2), marks.hold(box.height) - Math.abs(at.y - box.y - box.height / 2))
+                                    }
                                     onMoved: (point, modifiers) => {
                                         const bound = (size, before, now) => Math.max(0.2, Math.min(5, Math.max(1, before / 2 + size - marks.hold(before)) / Math.max(0.5, now / 2)))
-                                        const across = bound(Math.abs(point.x - box.x - box.width / 2), first.width, box.width)
-                                        const up = bound(Math.abs(point.y - box.y - box.height / 2), first.height, box.height)
+                                        const across = bound(Math.abs(point.x - box.x - box.width / 2) + short_.width, first.width, box.width)
+                                        const up = bound(Math.abs(point.y - box.y - box.height / 2) + short_.height, first.height, box.height)
                                         if (marks.one.free && !(modifiers & Qt.ShiftModifier))
                                             backend.dragCorner(across, up)
                                         else
@@ -594,7 +629,7 @@ ApplicationWindow {
                         Connections { target: win; function onShowFilmChanged() { if (win.showFilm) reading.restart() } }
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: stage.frame.y + 10
-                        width: Math.min(parent.width - 20, notice.implicitWidth + 24)
+                        width: Math.min(stage.frame.width - 24, notice.implicitWidth + 24)
                         height: notice.implicitHeight + 12
                         radius: theme.radius
                         color: Qt.alpha(theme.background, 0.92)
@@ -617,7 +652,7 @@ ApplicationWindow {
                         visible: opacity > 0
                         anchors.horizontalCenter: parent.horizontalCenter
                         y: stage.frame.y + stage.frame.height - height - 12
-                        width: Math.min(parent.width - 20, words.implicitWidth + 28)
+                        width: Math.min(stage.frame.width - 24, words.implicitWidth + 28)
                         height: words.height + 16
                         radius: theme.radius
                         color: theme.background
@@ -627,7 +662,7 @@ ApplicationWindow {
                         Label {
                             id: words
                             anchors.centerIn: parent
-                            width: Math.min(implicitWidth, stageBox.width - 48)
+                            width: Math.min(implicitWidth, stage.frame.width - 52)
                             wrapMode: Text.Wrap
                             font.pixelSize: theme.textSize + 1
                         }
@@ -756,8 +791,8 @@ ApplicationWindow {
         signal moved(point point, int modifiers)
         x: at.x - width / 2
         y: at.y - height / 2
-        width: 11
-        height: 11
+        width: 12
+        height: 12
         radius: round ? width / 2 : Math.min(2, theme.radius)
         color: theme.background
         border.width: 2
@@ -882,6 +917,7 @@ ApplicationWindow {
                 delegate: ActionButton {
                     required property var modelData
                     Layout.fillWidth: true
+                    Layout.preferredWidth: 1
                     text: modelData[1]
                     checked: exporter.quality === modelData[0]
                     onClicked: exporter.quality = modelData[0]
@@ -962,7 +998,34 @@ ApplicationWindow {
             ScrollBar.vertical: Bar { policy: keysGrid.implicitHeight > win.height - 130 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
             GridLayout {
                 id: keysGrid
-                columns: win.width < 760 ? 2 : 4
+                // Side by side where the words of this language have room.
+                readonly property var all: [
+                    "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
+                    "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
+                    "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
+                    "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
+                    "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
+                    "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
+                    ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
+                    "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
+                    "N", qsTr("Start another move"), "C, Ctrl+E", qsTr("Show or hide the code"),
+                    "F", qsTr("Move along a curve"), "Ctrl+Z", qsTr("Undo"),
+                    "L", qsTr("Attach one object to another, or detach it"), "Ctrl+Shift+Z", qsTr("Redo"),
+                    "K", qsTr("Keep a line on a graph, or between two objects"), "Ctrl+S", qsTr("Save"),
+                    "I", qsTr("Turn one object into another"), "Ctrl+Shift+S", qsTr("Save as"),
+                    "X", qsTr("Fade out"), "Ctrl+N Ctrl+O", qsTr("New or open"),
+                    "Return", qsTr("Edit the text"), "Escape", qsTr("Leave the code, or stop"),
+                    "Ctrl+D", qsTr("Duplicate"), "?, F1", qsTr("Show or hide the shortcuts"),
+                    "Delete", qsTr("Delete"), "Q, Ctrl+Q", qsTr("Quit")
+                ]
+                FontMetrics { id: letters; font.pixelSize: theme.textSize + 1; font.bold: true }
+                function widest(column) {
+                    let most = 0
+                    for (let i = column; i < all.length; i += 4)
+                        most = Math.max(most, letters.advanceWidth(all[i]))
+                    return most
+                }
+                columns: widest(0) + widest(1) + widest(2) + widest(3) + 3 * columnSpacing + 24 > help.room ? 2 : 4
                 // Read down in one pair of columns, one topic follows another.
                 function sorted(all) {
                     if (columns === 4)
@@ -975,25 +1038,7 @@ ApplicationWindow {
                 columnSpacing: 20
                 rowSpacing: 7
                 Repeater {
-                    model: keysGrid.sorted([
-                        "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
-                        "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
-                        "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
-                        "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
-                        "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
-                        "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
-                        ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
-                        "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
-                        "N", qsTr("Start another move"), "C, Ctrl+E", qsTr("Show or hide the code"),
-                        "F", qsTr("Move along a curve"), "Ctrl+Z", qsTr("Undo"),
-                        "L", qsTr("Attach one object to another, or detach it"), "Ctrl+Shift+Z", qsTr("Redo"),
-                        "K", qsTr("Keep a line on a graph, or between two objects"), "Ctrl+S", qsTr("Save"),
-                        "I", qsTr("Turn one object into another"), "Ctrl+Shift+S", qsTr("Save as"),
-                        "X", qsTr("Fade out"), "Ctrl+N Ctrl+O", qsTr("New or open"),
-                        "Return", qsTr("Edit the text"), "Escape", qsTr("Leave the code, or stop"),
-                        "Ctrl+D", qsTr("Duplicate"), "?, F1", qsTr("Show or hide the shortcuts"),
-                        "Delete", qsTr("Delete"), "Q, Ctrl+Q", qsTr("Quit")
-                    ])
+                    model: keysGrid.sorted(keysGrid.all)
                     delegate: Label {
                         required property string modelData
                         required property int index
@@ -1004,6 +1049,8 @@ ApplicationWindow {
                         font.bold: index % 2 === 0
                         color: index % 2 === 0 ? theme.foreground : theme.secondary
                         horizontalAlignment: Text.AlignLeft
+                        Layout.maximumWidth: index % 2 === 0 ? implicitWidth : Math.max(120, help.room - 190)
+                        wrapMode: Text.Wrap
                     }
                 }
             }
