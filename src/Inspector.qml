@@ -10,6 +10,9 @@ Item {
     // Under the canvas there is room for two of everything.
     readonly property bool wide: width > 440
     readonly property bool step: type === "play" || type === "wait" || type === "code"
+    // Every value ends at the panel's edge and is as wide as the one of Y, which
+    // has half of the panel, less its letter.
+    readonly property int room: wide ? 84 : Math.max(84, Math.floor((width - 32 - 16) / 2) - 26)
     signal done()
     signal showLine(int line)
     signal showKeys()
@@ -42,17 +45,17 @@ Item {
 
     Flickable {
         anchors.fill: parent
-        anchors.topMargin: 14
+        anchors.topMargin: 12
         anchors.leftMargin: 8
         anchors.rightMargin: 8
-        contentHeight: column.implicitHeight + 14
+        contentHeight: column.implicitHeight + 12
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: Bar {
             parent: inspector
             height: inspector.height
             anchors.right: parent.right
-            policy: column.implicitHeight > inspector.height - 28 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            policy: column.implicitHeight > inspector.height - 24 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
         }
 
         ColumnLayout {
@@ -118,7 +121,7 @@ Item {
                         readonly property bool range: modelData.key === "x_range" || modelData.key === "y_range"
                         Layout.columnSpan: !inspector.wide || modelData.text ? grid.columns : range ? 2 : 1
                         // From, to and step.
-                        room: range ? 136 : 84
+                        room: range ? Math.max(136, inspector.room + 26) : inspector.room
                         spoken: inspector.names[modelData.key] || inspector.kinds[inspector.what.kind] || ""
                         label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
                         value: modelData.value
@@ -137,6 +140,7 @@ Item {
                         objectName: "field-" + modelData
                         Layout.fillWidth: true
                         Layout.preferredWidth: 1
+                        room: inspector.room
                         label: modelData.toUpperCase()
                         value: inspector.type === "object" ? Number(inspector.what[modelData].toFixed(2)).toString() : ""
                         commit: text => backend.setProperty(modelData, text)
@@ -160,37 +164,42 @@ Item {
                 font.pixelSize: theme.textSize + 4
                 font.bold: true
             }
-            GridLayout {
+            // How they line up, and even gaps between three or more.
+            Rectangle {
                 visible: inspector.type === "several"
-                // Left is on the left on the canvas, whichever way one reads.
-                LayoutMirroring.enabled: false
-                Layout.fillWidth: true
-                columns: 3
-                rowSpacing: 6
-                columnSpacing: 6
-                Repeater {
-                    model: [["left", qsTr("Left", "align")], ["center", qsTr("Center", "align")], ["right", qsTr("Right", "align")],
-                            ["top", qsTr("Top", "align")], ["middle", qsTr("Middle", "align")], ["bottom", qsTr("Bottom", "align")]]
-                    delegate: ActionButton {
-                        required property var modelData
-                        objectName: "align-" + modelData[0]
-                        Layout.fillWidth: true
-                        Layout.preferredWidth: 1
-                        leftPadding: 4
-                        rightPadding: 4
-                        text: modelData[1]
-                        onClicked: backend.align(modelData[0])
+                Layout.fillWidth: !inspector.wide
+                implicitWidth: 36 * lines.count
+                implicitHeight: 32
+                radius: theme.radius
+                color: Qt.alpha(theme.foreground, 0.05)
+                Row {
+                    // Left is on the left on the canvas, whichever way one reads.
+                    LayoutMirroring.enabled: false
+                    anchors.fill: parent
+                    Repeater {
+                        id: lines
+                        model: [["left", qsTr("Left", "align")], ["center", qsTr("Center", "align")], ["right", qsTr("Right", "align")],
+                                ["top", qsTr("Top", "align")], ["middle", qsTr("Middle", "align")], ["bottom", qsTr("Bottom", "align")]]
+                            .concat((inspector.what.count || 0) > 2 ? [["across", qsTr("Space evenly across")], ["up", qsTr("Space evenly up")]] : [])
+                        delegate: ActionButton {
+                            id: line
+                            required property var modelData
+                            objectName: "align-" + modelData[0]
+                            width: parent ? parent.width / lines.count : 0
+                            height: 32
+                            padding: 0
+                            plain: true
+                            text: modelData[1]
+                            hint: text
+                            contentItem: Item { ToolSign { anchors.centerIn: parent; kind: line.modelData[0] } }
+                            onClicked: modelData[0] === "across" || modelData[0] === "up" ? backend.spread(modelData[0] === "across") : backend.align(modelData[0])
+                        }
                     }
                 }
             }
-            Rows {
-                visible: inspector.type === "several" && (inspector.what.count || 0) > 2
-                Layout.topMargin: 0
-                ActionRow { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly across"); onClicked: backend.spread(true) }
-                ActionRow { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly up"); onClicked: backend.spread(false) }
-            }
             GridLayout {
                 visible: inspector.type === "object" || inspector.type === "several"
+                Layout.fillWidth: !inspector.wide
                 Layout.topMargin: 8
                 columns: inspector.wide ? 12 : 6
                 rowSpacing: 6
@@ -202,6 +211,8 @@ Item {
                         required property var modelData
                         readonly property bool current: inspector.type === "object" && Qt.colorEqual(inspector.what.color, modelData[1])
                         objectName: "color-" + modelData[0]
+                        // To the edge of the panel, as the fields above.
+                        Layout.fillWidth: !inspector.wide
                         implicitWidth: 24
                         implicitHeight: 24
                         radius: Math.min(4, theme.radius)
@@ -319,6 +330,7 @@ Item {
                 objectName: "stepDuration"
                 subject: backend.selectedStep
                 Layout.fillWidth: true
+                room: inspector.room
                 label: qsTr("Seconds")
                 value: visible ? Number(inspector.what.duration.toFixed(2)).toString() : ""
                 commit: text => {

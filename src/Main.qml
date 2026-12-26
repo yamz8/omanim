@@ -23,18 +23,31 @@ ApplicationWindow {
     property bool showCode: false
     property bool showFilm: false
 
-    // The panel stands beside the canvas, or under it where that leaves the
-    // canvas a good deal larger, as in half of a screen.
-    readonly property real panelWidth: showCode ? Math.max(360, Math.min(620, width * 0.4)) : 268
-    readonly property real panelHeight: showCode ? 220 : 190
+    // Lines part the window into the bar on top, the tools, the canvas, the panel
+    // and the steps. What stands along an edge of it keeps `edge` from it, and
+    // the canvas keeps `gap` from the lines, the same on every side.
+    readonly property int edge: 16
+    readonly property int gap: 12
+    readonly property int barHeight: 53
+    // The steps have room for three of their lines, or two in a low window.
+    readonly property int timelineHeight: 40 + 14 + (height < 620 ? 2 : 3) * (theme.textSize + 6)
+    readonly property real roomDown: height - barHeight - timelineHeight
     // The shapes stand in as many columns as they need to stay readable.
     readonly property int shelves: Math.max(1, Math.min(3, Math.ceil(tools.length / Math.max(1, Math.floor((roomDown - 4) / 26)))))
-    readonly property real shelfWidth: 12 + 44 * shelves
-    readonly property real roomAcross: width - shelfWidth - 8
-    // The canvas needs the height of a low window more than the steps do.
-    readonly property real timelineHeight: Math.max(84, Math.min(132, height * 0.2))
-    readonly property real roomDown: height - 52 - timelineHeight
-    readonly property bool stacked: Math.min(roomAcross, (roomDown - panelHeight) * 16 / 9) > 1.15 * Math.min(roomAcross - panelWidth, roomDown * 16 / 9)
+    readonly property real shelfWidth: 4 + 44 * shelves
+    // What the canvas could have, were there no panel beside it.
+    readonly property real roomAcross: width - shelfWidth - 2 * gap
+    readonly property int panelLeast: 268
+    readonly property real panelHeight: showCode ? 220 : 190
+    // The panel stands beside the canvas, or under it where that leaves the
+    // canvas a good deal larger, as in half of a screen.
+    readonly property bool stacked: Math.min(roomAcross, (roomDown - 2 * gap - panelHeight) * 16 / 9)
+        > 1.15 * Math.min(roomAcross - (showCode ? codeWidth : panelLeast), (roomDown - 2 * gap) * 16 / 9)
+    readonly property real codeWidth: Math.max(360, Math.min(620, width * 0.4))
+    // Across, what the canvas can't fill, being as wide as it is high, goes to
+    // the panel rather than lie bare on both sides.
+    readonly property real panelWidth: showCode ? codeWidth
+        : Math.round(Math.max(panelLeast, Math.min(400, roomAcross - (roomDown - 2 * gap) * 16 / 9)))
 
     // Single keys belong to a text field while it has the keyboard, and to a
     // dialog while one is open.
@@ -255,19 +268,34 @@ ApplicationWindow {
             // The file, and what to do with it.
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: 10
+                Layout.preferredHeight: win.barHeight - 1
+                Layout.maximumHeight: win.barHeight - 1
+                Layout.leftMargin: win.edge
+                Layout.rightMargin: win.edge
                 spacing: 4
 
                 Label {
                     objectName: "fileName"
-                    Layout.leftMargin: 6
                     Layout.fillWidth: true
+                    Layout.maximumWidth: Math.ceil(implicitWidth)
                     text: (backend.dirty ? "• " : "") + backend.fileName
                     font.pixelSize: theme.textSize + 2
                     font.bold: true
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignLeft
                 }
+                // Where the playhead is, and how long it all takes.
+                Label {
+                    visible: win.width > 640
+                    Layout.fillWidth: true
+                    Layout.leftMargin: 10
+                    text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
+                                          .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
+                    font.pixelSize: theme.textSize
+                    color: theme.secondary
+                    horizontalAlignment: Text.AlignLeft
+                }
+                Item { visible: win.width <= 640; Layout.fillWidth: true }
                 Choice {
                     onDone: win.home()
                     visible: backend.sceneNames.length > 1
@@ -301,6 +329,8 @@ ApplicationWindow {
                 ActionButton { text: qsTr("Export"); hint: "Ctrl+Shift+E"; Layout.leftMargin: 4; enabled: !backend.manim.running; onClicked: win.wantsExport() }
             }
 
+            Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Qt.alpha(theme.foreground, 0.12) }
+
             GridLayout {
                 id: middle
                 Layout.fillWidth: true
@@ -316,9 +346,11 @@ ApplicationWindow {
                     Layout.rowSpan: win.stacked ? 2 : 1
                     Layout.preferredWidth: win.shelfWidth
                     Layout.fillHeight: true
+                    Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.alpha(theme.foreground, 0.12) }
                     Grid {
                         anchors.horizontalCenter: parent.horizontalCenter
-                        y: 2
+                        // The first sign is level with the top of the canvas.
+                        y: Math.max(2, win.gap + 8 - 18)
                         spacing: 4
                         columns: win.shelves
                         readonly property int across: Math.ceil(win.tools.length / columns)
@@ -350,10 +382,9 @@ ApplicationWindow {
                     Layout.row: 0
                     Layout.column: 1
                     Layout.fillWidth: true
-                    Layout.rightMargin: 8
-                    Layout.bottomMargin: win.stacked ? 8 : 0
+                    Layout.margins: win.gap
                     Layout.fillHeight: !win.stacked
-                    Layout.preferredHeight: win.stacked ? Math.min(win.roomAcross * 9 / 16, win.roomDown - win.panelHeight) : -1
+                    Layout.preferredHeight: win.stacked ? Math.min(win.roomAcross * 9 / 16, win.roomDown - win.panelHeight - 2 * win.gap) : -1
 
                     // The frame's edge, where the desktop is as dark as it.
                     Rectangle {
@@ -362,7 +393,7 @@ ApplicationWindow {
                         width: stage.frame.width + 2
                         height: stage.frame.height + 2
                         color: "transparent"
-                        border.color: Qt.alpha(theme.foreground, 0.14)
+                        border.color: Qt.alpha(theme.foreground, 0.12)
                     }
                     Stage {
                         id: stage
@@ -599,7 +630,7 @@ ApplicationWindow {
                 Rectangle {
                     Layout.row: win.stacked ? 1 : 0
                     Layout.column: win.stacked ? 1 : 2
-                    Layout.preferredWidth: win.stacked ? win.roomAcross : win.panelWidth
+                    Layout.preferredWidth: win.stacked ? win.roomAcross + 2 * win.gap : win.panelWidth
                     Layout.fillWidth: win.stacked
                     Layout.fillHeight: true
                     color: theme.background
@@ -638,40 +669,40 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.topMargin: 1
                     spacing: 0
-                    // In line with the ruler and the steps beside it.
+                    // Under the tools, and as wide.
                     Item {
-                        Layout.preferredWidth: 104
-                        Layout.maximumWidth: 104
+                        Layout.preferredWidth: win.shelfWidth
+                        Layout.maximumWidth: win.shelfWidth
                         Layout.fillHeight: true
-                        Layout.leftMargin: 12
-                        Layout.rightMargin: 12
-                        Label {
-                            y: 6
-                            width: parent.width
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
-                                                  .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
-                            font.pixelSize: theme.textSize - 1
-                            color: theme.secondary
-                        }
-                        ActionButton {
-                            objectName: "play"
-                            y: 28
-                            width: parent.width
-                            text: (win.showFilm ? film.item.playing : backend.playing) ? qsTr("Pause") : qsTr("Play")
-                            hint: qsTr("Space")
-                            onClicked: win.showFilm ? film.item.toggle() : backend.togglePlaying()
-                        }
-                        ActionButton {
-                            visible: win.timelineHeight > 110
-                            y: 64
-                            width: parent.width
-                            leftPadding: 6
-                            rightPadding: 6
-                            plain: true
-                            text: qsTr("Add pause")
-                            hint: "W"
-                            onClicked: backend.addWait()
+                        Rectangle { anchors.right: parent.right; width: 1; height: parent.height; color: Qt.alpha(theme.foreground, 0.12) }
+                        Column {
+                            anchors.centerIn: parent
+                            spacing: 4
+                            ActionButton {
+                                id: play
+                                objectName: "play"
+                                readonly property bool playing: win.showFilm ? film.item.playing : backend.playing
+                                width: 40
+                                height: 36
+                                padding: 0
+                                plain: true
+                                beside: true
+                                text: playing ? qsTr("Pause") : qsTr("Play")
+                                hint: text + " (" + qsTr("Space") + ")"
+                                contentItem: Item { ToolSign { anchors.centerIn: parent; kind: play.playing ? "pause" : "play" } }
+                                onClicked: win.showFilm ? film.item.toggle() : backend.togglePlaying()
+                            }
+                            ActionButton {
+                                width: 40
+                                height: 36
+                                padding: 0
+                                plain: true
+                                beside: true
+                                text: qsTr("Add pause")
+                                hint: text + " (W)"
+                                contentItem: Item { ToolSign { anchors.centerIn: parent; kind: "wait" } }
+                                onClicked: backend.addWait()
+                            }
                         }
                     }
                     TimelinePane {
@@ -894,7 +925,8 @@ ApplicationWindow {
         objectName: "help"
         heading: qsTr("Shortcuts")
         Flickable {
-            implicitWidth: keysGrid.implicitWidth + 20
+            readonly property bool long_: keysGrid.implicitHeight > win.height - 130
+            implicitWidth: keysGrid.implicitWidth + (long_ ? 16 : 0)
             implicitHeight: Math.min(keysGrid.implicitHeight, win.height - 130)
             contentHeight: keysGrid.implicitHeight
             clip: true
@@ -939,6 +971,8 @@ ApplicationWindow {
                         required property int index
                         text: modelData
                         font.pixelSize: theme.textSize + 1
+                        // The two halves stand clear of each other.
+                        Layout.rightMargin: keysGrid.columns === 4 && index % 4 === 1 ? 24 : 0
                         font.bold: index % 2 === 0
                         color: index % 2 === 0 ? theme.foreground : theme.secondary
                         horizontalAlignment: Text.AlignLeft

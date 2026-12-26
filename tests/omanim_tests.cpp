@@ -889,7 +889,7 @@ private slots:
         const auto on = [&](double time, double y) {
             QQuickItem *block = part("steps");
             const double scale = part("timeline")->property("scale_").toDouble();
-            return block->parentItem()->mapToScene({16 + time * scale, y}).toPoint();
+            return block->parentItem()->mapToScene({part("timeline")->property("inset").toDouble() + time * scale, y}).toPoint();
         };
         const QByteArray three = "        c = Circle(radius=1)\n        self.play(Create(c))\n        self.play(c.animate.move_to([3, 0, 0]))\n        self.wait(1)\n";
 
@@ -938,7 +938,7 @@ private slots:
         QQuickItem *strip = part("strip");
         strip->setProperty("contentX", 1000);
         const QPointF over = strip->mapToScene({300, 50});
-        const auto under = [&] { return (strip->property("contentX").toDouble() + 300 - 16) / part("timeline")->property("scale_").toDouble(); };
+        const auto under = [&] { return (strip->property("contentX").toDouble() + 300 - part("timeline")->property("inset").toDouble()) / part("timeline")->property("scale_").toDouble(); };
         const double before = under();
         for (int i = 0; i < 3; ++i) {
             QWheelEvent event(over, window->mapToGlobal(over), {}, {0, 120}, Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);

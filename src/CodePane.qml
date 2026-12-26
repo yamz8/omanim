@@ -33,6 +33,7 @@ Item {
         id: gutter
         anchors.top: parent.top
         anchors.bottom: parent.bottom
+        anchors.bottomMargin: flick.anchors.bottomMargin
         width: String(pane.lines(area.length)).length * metrics.averageCharacterWidth + 26
         clip: true
         Repeater {
@@ -55,6 +56,9 @@ Item {
         id: flick
         anchors.fill: parent
         anchors.leftMargin: gutter.width
+        // The bars have a place of their own beside the code, not over it.
+        anchors.rightMargin: 10
+        anchors.bottomMargin: 10
         clip: true
         boundsBehavior: Flickable.StopAtBounds
         // A mouse selects; the wheel and the bars scroll.
@@ -62,8 +66,8 @@ Item {
         contentWidth: area.width
         contentHeight: area.height
         onContentYChanged: pane.firstLine = backend.lineOf(area.positionAt(0, contentY))
-        ScrollBar.vertical: Bar {}
-        ScrollBar.horizontal: Bar {}
+        ScrollBar.vertical: Bar { parent: pane; anchors.right: parent.right; height: flick.height }
+        ScrollBar.horizontal: Bar { parent: pane; x: flick.x; anchors.bottom: parent.bottom; width: flick.width }
 
         function reveal() {
             const box = area.cursorRectangle
@@ -97,8 +101,8 @@ Item {
             selectedTextColor: theme.foreground
             leftPadding: 4
             rightPadding: 24
-            topPadding: 14
-            bottomPadding: 14
+            topPadding: 12
+            bottomPadding: 4
             background: Rectangle { color: "transparent" }
             onCursorRectangleChanged: if (activeFocus) flick.reveal()
 

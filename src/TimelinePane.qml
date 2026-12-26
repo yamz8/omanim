@@ -26,7 +26,8 @@ Item {
     readonly property real fitting: (width - 112) / Math.max(1, backend.duration)
     property real zoom: 1
     readonly property real scale_: Math.max(Math.min(140, fitting), Math.min(600, zoom * Math.max(72, Math.min(140, fitting))))
-    readonly property int inset: 16
+    // The film begins under the canvas's edge.
+    readonly property int inset: 12
     LayoutMirroring.enabled: false
     LayoutMirroring.childrenInherit: true
 
@@ -127,24 +128,37 @@ Item {
                 y: 28
                 z: code ? 2 : 1
                 width: code ? 10 : Math.max(6, modelData.duration * pane.scale_ - 2)
-                height: Math.max(20, flick.height - y - (flick.height < 100 ? 8 : 14))
+                height: Math.max(20, flick.height - y - 12)
                 radius: Math.min(4, theme.radius)
                 // Only the one picked has a color, so that it is found at once.
                 color: code ? "transparent" : current ? Qt.alpha(theme.accent, 0.3) : Qt.alpha(theme.foreground, modelData.type === "wait" ? 0.04 : 0.11)
 
-                // Code only Manim runs, and room around it to hit.
+                // Code only Manim runs: a small mark on the seam between two
+                // steps, which nobody takes for the playhead.
                 Rectangle {
                     visible: block.code
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: block.current ? 5 : 3
+                    width: 1
                     height: parent.height
-                    color: block.current ? theme.accent : theme.colors.yellow || theme.foreground
+                    color: block.current ? theme.accent : theme.secondary
+                }
+                Rectangle {
+                    visible: block.code
+                    anchors.centerIn: parent
+                    width: 7
+                    height: 7
+                    rotation: 45
+                    color: block.current ? theme.accent : theme.background
+                    border.width: 1.5
+                    border.color: block.current ? theme.accent : theme.secondary
                 }
 
                 Column {
                     visible: !block.code
                     anchors.fill: parent
                     anchors.margins: 7
+                    // Its name stays in view while some of the step is.
+                    anchors.leftMargin: 7 + Math.max(0, Math.min(block.width - 48, flick.contentX - block.x))
                     clip: true
                     spacing: 2
                     Repeater {
@@ -152,6 +166,9 @@ Item {
                         // of it in a short step. Alone, it has a line to itself.
                         model: {
                             const all = block.modelData.type === "wait" ? [{ what: qsTr("Pause"), target: "" }] : block.modelData.animations
+                            const fit = Math.max(1, Math.floor((block.height - 12) / (theme.textSize + 6)))
+                            if (all.length > fit)
+                                return all.slice(0, fit - 1).map(pane.title).concat("+" + (all.length - fit + 1))
                             return all.length === 1 && all[0].target
                                 ? [all[0].target, pane.title(Object.assign({}, all[0], { target: "" })) + (all[0].along ? " " + all[0].along : "")]
                                 : all.map(pane.title)
@@ -161,8 +178,8 @@ Item {
                             required property int index
                             readonly property bool quiet: block.modelData.type === "wait" || (index === 1 && block.modelData.animations.length === 1)
                             width: parent.width
-                            // A line cut in half says less than none.
-                            visible: y + height <= block.height - 10
+                            height: theme.textSize + 4
+                            verticalAlignment: Text.AlignVCenter
                             text: modelData
                             horizontalAlignment: Text.AlignLeft
                             color: quiet ? theme.secondary : theme.foreground
@@ -176,8 +193,11 @@ Item {
                 Rectangle {
                     visible: !block.code && block.current
                     anchors.right: parent.right
+                    anchors.rightMargin: 3
+                    anchors.verticalCenter: parent.verticalCenter
                     width: 3
-                    height: parent.height
+                    height: parent.height * 0.4
+                    radius: Math.min(1.5, theme.radius)
                     color: theme.accent
                 }
             }
@@ -193,7 +213,7 @@ Item {
             property bool carried: false
             y: 28
             width: flick.contentWidth
-            height: flick.height - 42
+            height: flick.height - 40
             z: 2
             preventStealing: true
             function block(x) {
@@ -260,7 +280,7 @@ Item {
             property bool changed: false
             y: 28
             width: flick.contentWidth
-            height: flick.height - 42
+            height: flick.height - 40
             z: 3
             preventStealing: true
             hoverEnabled: true

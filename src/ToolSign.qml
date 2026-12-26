@@ -1,7 +1,8 @@
 import QtQuick
 import QtQuick.Shapes
 
-// What a tool adds, drawn in lines of one weight on a square of 16.
+// What a tool adds or how objects line up, drawn in lines of one weight on a
+// square of 16.
 Item {
     id: sign
     property string kind: ""
@@ -18,7 +19,18 @@ Item {
         NumberPlane: "M 5 1.5 V 14.5 M 11 1.5 V 14.5 M 1.5 5 H 14.5 M 1.5 11 H 14.5",
         plot: "M 1.5 8 C 3.5 1 5.8 1 8 8 S 12.5 15 14.5 8",
         Text: "M 3 5 V 3 H 13 V 5 M 8 3 V 13.5 M 6 13.5 H 10",
-        MathTypst: "M 12.5 4.5 V 2.5 H 3.5 L 8.5 8 L 3.5 13.5 H 12.5 V 11.5"
+        MathTypst: "M 12.5 4.5 V 2.5 H 3.5 L 8.5 8 L 3.5 13.5 H 12.5 V 11.5",
+        play: "M 4 2.5 L 13 8 L 4 13.5 Z",
+        pause: "M 4 3 H 6 V 13 H 4 Z M 10 3 H 12 V 13 H 10 Z",
+        wait: "M 2 2.5 V 13.5 M 6 2.5 V 13.5 M 8.5 8 H 14.5 M 11.5 5 V 11",
+        left: "M 2 1.5 V 14.5 M 5.5 4.5 H 13.5 V 5.5 H 5.5 Z M 5.5 10.5 H 10 V 11.5 H 5.5 Z",
+        center: "M 8 1.5 V 14.5 M 3 4.5 H 13 V 5.5 H 3 Z M 5.5 10.5 H 10.5 V 11.5 H 5.5 Z",
+        right: "M 14 1.5 V 14.5 M 10.5 4.5 H 2.5 V 5.5 H 10.5 Z M 10.5 10.5 H 6 V 11.5 H 10.5 Z",
+        top: "M 1.5 2 H 14.5 M 4.5 5.5 V 13.5 H 5.5 V 5.5 Z M 10.5 5.5 V 10 H 11.5 V 5.5 Z",
+        middle: "M 1.5 8 H 14.5 M 4.5 3 V 13 H 5.5 V 3 Z M 10.5 5.5 V 10.5 H 11.5 V 5.5 Z",
+        bottom: "M 1.5 14 H 14.5 M 4.5 10.5 V 2.5 H 5.5 V 10.5 Z M 10.5 10.5 V 6 H 11.5 V 10.5 Z",
+        across: "M 2 1.5 V 14.5 M 14 1.5 V 14.5 M 7.5 4.5 H 8.5 V 11.5 H 7.5 Z",
+        up: "M 1.5 2 H 14.5 M 1.5 14 H 14.5 M 4.5 7.5 V 8.5 H 11.5 V 7.5 Z"
     })
     implicitWidth: 16
     implicitHeight: 16
@@ -31,7 +43,7 @@ Item {
         ShapePath {
             strokeColor: theme.foreground
             strokeWidth: 1.5
-            fillColor: sign.kind === "Dot" ? theme.foreground : "transparent"
+            fillColor: sign.kind === "Dot" || sign.kind === sign.kind.toLowerCase() && sign.kind !== "plot" ? theme.foreground : "transparent"
             capStyle: ShapePath.FlatCap
             joinStyle: ShapePath.MiterJoin
             PathSvg { path: sign.drawn[sign.kind] || "" }
