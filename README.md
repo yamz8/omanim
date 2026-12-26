@@ -6,13 +6,17 @@ Build [Manim](https://www.manim.community) animations by hand or in code, for [O
 
 ## Making a scene
 
-Press `1` for a circle, or pick any shape on the left. It is added at the playhead, with an animation that brings it in. Drag it to place it. Turn on **Animate** (`A`) and drag it again, and it moves there instead: that is one step on the timeline, and dragging further corrects the same step. Resizing, turning and coloring work the same way. Press `N` first to make the next drag a move of its own.
+Press `1` for a circle, or pick any shape on the left. It is added at the playhead, where the mouse is on the canvas or else in free space, with an animation that brings it in. Drag it to place it. Turn on **Animate** (`A`) and drag it again, and it moves there instead: that is one step on the timeline, and dragging further corrects the same step. Resizing, turning and coloring work the same way. Press `N` first to make the next drag a move of its own.
 
-Something small, such as a dot, snaps onto curves and outlines. With Animate on, drag it from one place on a curve to another and it travels along the curve. Press `F` to send it all the way: round a circle, or to the end of a graph.
+Something small, such as a dot, snaps onto curves and outlines, and on a graph to its ends, its crests and where it is zero. An X typed in the panel keeps it on the graph. With Animate on, drag it from one place on a curve to another and it travels along the curve. Press `F` to send it all the way: round a circle, or to the end of a graph.
 
 To keep a label beside a dot, pick both and press `L`. From there on it goes wherever the dot goes, and dragging it changes where it sits beside it. `L` again lets it go. `X` fades out whatever is picked, at the playhead.
 
-Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely, or type its X and Y in the panel. `Ctrl+D` duplicates it. Click again to pick what lies underneath. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
+`K` keeps things together in other ways. Pick a line and a dot on a graph, and the line touches the graph there from then on, turning as the dot goes along. Pick a dot on each of two graphs, and the second stays over the same x as the first. Pick a line and two objects, and it joins them wherever they go. `L` lets go of any of these.
+
+To turn one object into another, place both, pick the first and then the second, and press `I`. If the second has only just appeared, it comes from the first instead of being drawn.
+
+Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely, or type its X, Y and angle in the panel. `Ctrl+D` duplicates it. Click again to pick what lies underneath. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
 
 Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. What is written together belongs together: `1/2x` is one over 2x, and `1/2 x` is half of x. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
 
@@ -22,7 +26,7 @@ Each change touches only the characters it has to. Comments, loops and everythin
 
 ## What the canvas shows
 
-The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path and labels kept beside what they name among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
+The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
 
 Equations are written in [Typst](https://typst.app/docs/reference/math/)'s syntax with Manim's `MathTypst`, so they need no LaTeX.
 
@@ -50,6 +54,8 @@ Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 
 | N | Start another move, rather than correct the last |
 | F | Move the object along the curve it is on, or along the other one picked |
 | L | Attach one object to another, or detach it |
+| K | Keep a line touching a graph or between two objects, or a dot over the same x as another |
+| I | Turn the first object picked into the second |
 | X | Fade out what is picked |
 | Space | Play or pause |
 | Tab, Shift+Tab | Select the next or previous object |

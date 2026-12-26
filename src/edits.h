@@ -72,6 +72,27 @@ public:
     Edit attach(const QString &name, const QString &to, double time) const;
     Edit detach(const QString &name, double time) const;
 
+    // What of these can be kept together by more than standing beside each
+    // other: a line touching a graph where a point is on it, a point over the
+    // same x as another on another graph, or a line between two objects.
+    struct Tie {
+        enum Kind { Touch, Step, Join };
+        Kind kind;
+        QString name;
+        QStringList to;
+        // The graph the last of `to` is on, and the one `name` is on.
+        QString graph, own;
+    };
+    std::optional<Tie> tieOf(const QStringList &names, double time) const;
+    Edit tie(const Tie &tie, double time) const;
+
+    // One turns into the other. Where that has only just been brought in, it
+    // comes from the one instead.
+    bool canTurnInto(const QString &name, const QString &other, double time) const;
+    Edit turnInto(const QString &name, const QString &other, double time) const;
+    // How far it is turned by then, in degrees, or of a line its direction.
+    std::optional<double> angle(const QString &name, double time) const;
+
     // A constructor's size as the scaling since has made it.
     // How many times the size it was made with it has by then: of the one side
     // of it, for a width or a height.
@@ -135,6 +156,10 @@ private:
     QString graphColor() const;
     // The ride with its end moved to this place on its path.
     Edit reroute(const QString &name, const Animation &ride, const Step &step, QPointF to) const;
+    // The graph this stands on, on top of any other.
+    QString graphUnder(const QString &name, double time) const;
+    // What follows this object asks it to go first from here on.
+    void wait(Edit *edit, const QString &name) const;
     QString freeName(const QString &base, const QStringList &taken = {}) const;
     static Edit refuse(const QString &why);
     // The edit, unless it leaves something using what isn't there yet.

@@ -751,6 +751,75 @@ private slots:
         QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
     }
 
+    void windowKeepsOneTypingWhenSaving() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        QTest::keyClick(window, Qt::Key_C);
+        auto *editor = item(window->contentItem(), "editor");
+        QVERIFY(editor);
+        QTRY_VERIFY(editor->hasActiveFocus());
+        // Saved in the middle of typing, the rest still goes into the code:
+        // on the canvas these letters would each do something.
+        for (const Qt::KeyboardModifiers with : {Qt::KeyboardModifiers(Qt::ControlModifier), Qt::ControlModifier | Qt::ShiftModifier}) {
+            QTest::keyClick(window, Qt::Key_S, with);
+            QVERIFY(editor->hasActiveFocus());
+        }
+        QTest::keyClick(window, Qt::Key_End, Qt::ControlModifier);
+        const int steps = int(backend.timeline().size());
+        for (const char key : {'w', 'x', 't'})
+            QTest::keyClick(window, key);
+        QVERIFY2(backend.source().trimmed().endsWith("wxt"), qPrintable(backend.source()));
+        QVERIFY(backend.timeline().size() <= steps + 1);
+        for (int i = 0; i < 3; ++i)
+            QTest::keyClick(window, Qt::Key_Backspace);
+        // Opened again it is at the start of the lines.
+        QTest::keyClick(window, Qt::Key_Return);
+        for (int i = 0; i < 140; ++i)
+            QTest::keyClick(window, i ? 'a' : '#');
+        auto *strip = editor->parentItem()->parentItem();
+        QTRY_VERIFY(strip->property("contentX").toReal() > 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(!editor->isVisible());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(editor->isVisible());
+        QTest::qWait(50);
+        QCOMPARE(strip->property("contentX").toReal(), 0.0);
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
+    void windowKeepsThingsTogether() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        const QString path = opened.dir.path() + "/tied.py";
+        QVERIFY(write(path, "from manim import *\n\n\nclass Tied(Scene):\n    def construct(self):\n        axes = Axes(x_range=[0, 8, 1], y_range=[-2, 2, 1])\n"
+                            "        g = axes.plot(lambda x: np.sin(x))\n        dot = Dot().move_to(axes.i2gp(2, g))\n        line = Line(start=[-1, 0, 0], end=[1, 0, 0]).move_to(dot)\n"
+                            "        self.add(axes, g, dot, line)\n        self.wait(1)\n"));
+        backend.open(path);
+        backend.setTime(1);
+        const QPointF on = backend.world().objects.value("dot").center();
+        // The dot is what one means there, though the line lies over it.
+        QTest::mouseClick(window, Qt::LeftButton, {}, opened.at(on.x(), on.y()));
+        QCOMPARE(backend.selected(), QString("dot"));
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, opened.at(on.x() + 0.7, on.y()));
+        QCOMPARE(backend.selection(), QStringList({"dot", "line"}));
+        auto *tie = item(window->contentItem(), "tie");
+        auto *turn = item(window->contentItem(), "turnInto");
+        QVERIFY(tie && tie->isVisible() && turn && turn->isVisible());
+        QCOMPARE(tie->property("text").toString(), QString("Keep line touching g"));
+        QCOMPARE(turn->property("text").toString(), QString("Turn dot into line"));
+        QTest::keyClick(window, Qt::Key_K);
+        QVERIFY(backend.source().contains("line.add_updater("));
+        backend.undo();
+        QTest::keyClick(window, Qt::Key_I);
+        QVERIFY(backend.source().contains("ReplacementTransform(dot, line)"));
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
     void windowTakesWhatIsTypedBeforeTheTimeline() {
         Opened app;
         QVERIFY(app.window && app.stage);

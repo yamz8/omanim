@@ -170,6 +170,17 @@ private:
                 node = attribute;
             } else if (c == '(') {
                 node = call(node);
+            } else if (c == '[') {
+                Node index;
+                index.kind = Node::Index;
+                index.start = node.start;
+                ++i;
+                const Node at = sum();
+                if (m_failed || peek() != ']')
+                    return fail(node.start);
+                index.children = {node, at};
+                index.end = ++i;
+                node = index;
             } else {
                 break;
             }

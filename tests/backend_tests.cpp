@@ -1087,6 +1087,282 @@ private slots:
             QVERIFY(QLineF(app.backend.world().objects.value(app.backend.selected()).center(), is + QPointF(1, 0)).length() < 0.02);
         }
     }
+
+    // Two waves one under the other, a point on each, and a line.
+    static QByteArray waves() {
+        return "axes = Axes(x_range=[0, 8, 1], y_range=[-1.2, 1.2, 1], x_length=10, y_length=2).move_to([0, 2, 0])\n"
+               "axes2 = Axes(x_range=[0, 8, 1], y_range=[-1.2, 1.2, 1], x_length=10, y_length=2).move_to([0, -2, 0])\n"
+               "g = axes.plot(lambda x: np.sin(x))\nh = axes2.plot(lambda x: np.cos(x))\n"
+               "a = Dot().move_to(axes.i2gp(1, g))\nb = Dot().move_to(axes2.i2gp(3, h))\nl = Line(start=[-1, 0, 0], end=[1, 0, 0])\n"
+               "self.add(axes, axes2, g, h, a, b, l)\nself.wait(1)";
+    }
+    static double slant(const Object &line) {
+        const QPointF way = line.parts[0].path.currentPosition() - QPointF(line.parts[0].path.elementAt(0));
+        return std::atan2(way.y(), way.x());
+    }
+
+    // An updater only Manim can read is no reason to refuse anything else.
+    void editsBesideAnUnreadUpdater() {
+        const QByteArray body = "a = Dot()\nb = Dot().move_to([2, 0, 0])\nself.add(a, b)\nself.wait(1)\nb.add_updater(lambda m: m.move_to(strange(a)))\nself.play(a.animate.shift(UP))\nc = Circle()\nself.play(Create(c))";
+        const auto lets = [&](const char *what, const std::function<void(Backend &)> &act) {
+            App app;
+            start(app, body);
+            app.backend.setTime(app.backend.duration());
+            app.backend.select("c");
+            const QString before = app.backend.source();
+            act(app.backend);
+            QVERIFY2(app.backend.source() != before, what);
+        };
+        lets("fade out", [](Backend &backend) { backend.takeAway(); });
+        lets("duplicate", [](Backend &backend) { backend.duplicate(); });
+        lets("attach", [](Backend &backend) { backend.toggle("a"); backend.attach(); });
+        lets("follow", [](Backend &backend) { backend.select("a"); backend.toggle("c"); backend.follow(); });
+        lets("earlier", [](Backend &backend) { backend.select(""); backend.selectStep(int(7)); backend.moveStep(-1); });
+        // What it does itself still counts, and the canvas still says so.
+        App app;
+        start(app, body);
+        QVERIFY(app.backend.codeSteps() >= 3);
+    }
+
+    void keepsALineTouchingAGraph() {
+        App app;
+        start(app, waves());
+        app.backend.setTime(1);
+        app.backend.select("l");
+        app.backend.toggle("a");
+        QCOMPARE(app.backend.properties().value("tie").toString(), QString("touch"));
+        const QString before = app.backend.source();
+        app.backend.tie();
+        QVERIFY2(app.backend.source().contains("l.add_updater(lambda m: m.set_angle("), qPrintable(app.backend.source()));
+        const auto touches = [&](double x) {
+            const World &world = app.backend.world();
+            const Object line = world.objects.value("l"), axes = world.objects.value("axes");
+            const QPointF at = axes.coordinates.map(QPointF(x, std::sin(x)));
+            const QPointF way = axes.coordinates.map(QPointF(x + 1, std::sin(x) + std::cos(x))) - at;
+            return QLineF(line.center(), at).length() < 0.02 && std::abs(slant(line) - std::atan2(way.y(), way.x())) < 0.01
+                && std::abs(QLineF(line.parts[0].path.elementAt(0), line.parts[0].path.currentPosition()).length() - 2) < 1e-6;
+        };
+        // At once, and all the way as the point goes along.
+        QVERIFY(touches(1));
+        app.backend.select("a");
+        app.backend.follow();
+        QCOMPARE(app.backend.codeSteps(), 0);
+        for (const double time : {1.5, 2.0, 2.7}) {
+            app.backend.setTime(time);
+            const World &world = app.backend.world();
+            QVERIFY(touches(world.objects.value("axes").coordinates.inverted().map(world.objects.value("a").center()).x()));
+        }
+        // It can't be dragged off, and says whom it follows.
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("l");
+        QVERIFY(app.backend.properties().value("ends").isNull());
+        const QString tied = app.backend.source();
+        app.backend.nudge(1, 0);
+        QCOMPARE(app.backend.source(), tied);
+        QCOMPARE(app.said.takeLast()[0].toString(), QString("l goes where a goes. Detach it to move it by itself."));
+        app.backend.turn(30);
+        QCOMPARE(app.backend.source(), tied);
+        // Copied, let go or left behind, it stays as it is by then.
+        const Object was = app.backend.world().objects.value("l");
+        app.backend.duplicate();
+        const Object copy = app.backend.world().objects.value(app.backend.selected());
+        QVERIFY(std::abs(slant(copy) - slant(was)) < 0.01);
+        QVERIFY(QLineF(copy.center(), was.center() + QPointF(0.5, -0.5)).length() < 0.02);
+        app.backend.undo();
+        app.backend.select("l");
+        app.backend.detach();
+        app.backend.nudge(0, 1);
+        const Object free = app.backend.world().objects.value("l");
+        QVERIFY(std::abs(slant(free) - slant(was)) < 0.01);
+        QVERIFY(QLineF(free.center(), was.center() + QPointF(0, 1)).length() < 0.02);
+        app.backend.undo();
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), tied);
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("a");
+        app.backend.removeSelected();
+        const Object left = app.backend.world().objects.value("l");
+        QVERIFY2(std::abs(slant(left) - slant(was)) < 0.01, qPrintable(app.backend.source()));
+        QVERIFY(QLineF(left.center(), was.center()).length() < 0.02);
+        app.backend.undo();
+        app.backend.undo();
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), before);
+    }
+
+    void keepsAPointInStep() {
+        for (const bool first : {true, false}) {
+            App app;
+            start(app, waves());
+            app.backend.setTime(1);
+            app.backend.select(first ? "a" : "b");
+            app.backend.toggle(first ? "b" : "a");
+            QCOMPARE(app.backend.properties().value("tied").toString(), QString(first ? "b" : "a"));
+            app.backend.tie();
+            const QString leads = first ? "a" : "b", goes = first ? "b" : "a";
+            const auto x = [&](const QString &name) { return app.backend.world().objects.value(name).center().x(); };
+            QVERIFY(std::abs(x("a") - x("b")) < 0.01);
+            app.backend.select(leads);
+            app.backend.follow();
+            app.backend.setTime(app.backend.duration() - 0.6);
+            QCOMPARE(app.backend.codeSteps(), 0);
+            QVERIFY(std::abs(x("a") - x("b")) < 0.01);
+            const World &world = app.backend.world();
+            const Object axes = world.objects.value(first ? "axes2" : "axes");
+            const QPointF at = axes.coordinates.inverted().map(world.objects.value(goes).center());
+            QVERIFY(std::abs(at.y() - (first ? std::cos(at.x()) : std::sin(at.x()))) < 0.01);
+        }
+    }
+
+    void refusesAGraphWithoutValuesThere() {
+        App app;
+        start(app, "axes = Axes()\ng = axes.plot(lambda x: np.sqrt(x), x_range=[0, 5])\na = Dot().move_to(axes.i2gp(1, g))\nl = Line(start=[-1, 0, 0], end=[1, 0, 0])\nself.add(axes, g, a, l)\nself.wait(1)");
+        app.backend.setTime(1);
+        app.backend.select("l");
+        app.backend.toggle("a");
+        const QString before = app.backend.source();
+        app.backend.tie();
+        QCOMPARE(app.backend.source(), before);
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void keepsALineBetweenTwo() {
+        App app;
+        start(app, "a = Dot().move_to([3, 1, 0])\nb = Square().move_to([-3, 0, 0])\nl = Line(start=[-1, 0, 0], end=[1, 0, 0])\nself.add(a, b, l)\nself.wait(1)");
+        app.backend.setTime(1);
+        app.backend.select("a");
+        app.backend.toggle("b");
+        app.backend.toggle("l");
+        QCOMPARE(app.backend.properties().value("tie").toString(), QString("join"));
+        app.backend.tie();
+        // The end that was nearer goes to each.
+        QVERIFY2(app.backend.source().contains("l.add_updater(lambda m: m.put_start_and_end_on(b.get_center(), a.get_center()), call_updater=True)"), qPrintable(app.backend.source()));
+        app.backend.setAnimating(true);
+        app.backend.select("a");
+        app.backend.nudge(0, -2);
+        const auto joined = [&] {
+            const World &world = app.backend.world();
+            const QPainterPath path = world.objects.value("l").parts[0].path;
+            return QLineF(path.elementAt(0), world.objects.value("b").center()).length() + QLineF(path.currentPosition(), world.objects.value("a").center()).length() < 1e-6;
+        };
+        QVERIFY(joined());
+        app.backend.setTime(1.4);
+        QVERIFY(joined());
+        QCOMPARE(app.backend.codeSteps(), 0);
+        // What it joins goes, and it stays.
+        const auto box = app.backend.world().objects.value("l").bounds();
+        app.backend.setTime(2);
+        const auto now = app.backend.world().objects.value("l").bounds();
+        app.backend.select("b");
+        app.backend.removeSelected();
+        const auto left = app.backend.world().objects.value("l").bounds();
+        QVERIFY(std::abs(left.width() - now.width()) + std::abs(left.height() - now.height()) + QLineF(left.center(), now.center()).length() < 0.03);
+        QVERIFY(box != now);
+    }
+
+    void turnsOneIntoAnother() {
+        App app;
+        start(app, "a = Square().move_to([-3, 0, 0])\nself.play(Create(a))\nb = Circle().move_to([3, 0, 0])\nself.play(Create(b), run_time=3)\nself.wait(1)");
+        // Just drawn, it comes from the other instead.
+        app.backend.setTime(4);
+        app.backend.select("a");
+        app.backend.toggle("b");
+        QCOMPARE(app.backend.properties().value("into").toString(), QString("b"));
+        const QString before = app.backend.source();
+        app.backend.turnInto();
+        QVERIFY2(app.backend.source().contains("self.play(ReplacementTransform(a, b), run_time=3)"), qPrintable(app.backend.source()));
+        QVERIFY(!app.backend.source().contains("Create(b)"));
+        QCOMPARE(app.backend.time(), 4.0);
+        QCOMPARE(app.backend.world().shown, QStringList{"b"});
+        QCOMPARE(app.backend.selected(), QString("b"));
+        app.backend.setTime(1);
+        QCOMPARE(app.backend.world().shown, QStringList{"a"});
+        app.backend.undo();
+        QCOMPARE(app.backend.source(), before);
+        // There for a while, it is a step of its own.
+        app.backend.setTime(5);
+        app.backend.select("a");
+        app.backend.toggle("b");
+        app.backend.turnInto();
+        QVERIFY(app.backend.source().contains("Create(b)"));
+        QVERIFY(app.backend.source().endsWith("self.play(ReplacementTransform(a, b))\n") || app.backend.source().endsWith("self.play(ReplacementTransform(a, b))"));
+        QCOMPARE(app.backend.world().shown, QStringList{"b"});
+        QVERIFY(app.said.isEmpty());
+        app.backend.turnInto();
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void typesAnAngle_data() {
+        QTest::addColumn<QByteArray>("made");
+        for (const char *made : {"Square()", "Line(start=[-1, 0, 0], end=[1, 1, 0])", "Text(\"hi\").rotate(20 * DEGREES)", "Arrow(start=[0, 0, 0], end=[1, 2, 0])", "Triangle().rotate(20 * DEGREES).move_to([1, 1, 0])"})
+            for (const char *past : {"", "\nself.play(a.animate.rotate(30 * DEGREES))", "\nself.play(Rotate(a, 40 * DEGREES))"})
+                QTest::newRow(qPrintable(QString(made) + past)) << QByteArray(made) + "\nself.add(a)\nself.wait()" + past;
+    }
+    void typesAnAngle() {
+        QFETCH(QByteArray, made);
+        for (const bool animate : {false, true})
+            for (const double angle : {90.0, -35.5}) {
+                App app;
+                start(app, "a = " + made);
+                app.backend.setTime(app.backend.duration());
+                app.backend.select("a");
+                app.backend.setAnimating(animate);
+                const QPointF at = app.backend.world().objects.value("a").center();
+                QVERIFY(app.backend.setProperty("angle", QString::number(angle) + (animate ? "" : "°")));
+                double shown = 1e9;
+                for (const QVariant &field : app.backend.properties().value("fields").toList())
+                    if (field.toMap().value("key") == "angle")
+                        shown = field.toMap().value("value").toDouble();
+                QVERIFY2(std::abs(shown - angle) < 0.02, qPrintable(app.backend.source()));
+                // The middle of the box round something uneven goes a little as it turns.
+                QVERIFY(QLineF(app.backend.world().objects.value("a").center(), at).length() < 0.55);
+                QVERIFY(!app.backend.setProperty("angle", "much"));
+            }
+    }
+
+    void takesPiInARange() {
+        App app;
+        start(app, "a = Axes(x_range=[0, 5, 1])\nself.add(a)\nself.wait()");
+        app.backend.select("a");
+        QVERIFY(app.backend.setProperty("x_range", "0, 2pi, pi/2"));
+        QVERIFY2(app.backend.source().contains("x_range=[0, 2*np.pi, np.pi/2]"), qPrintable(app.backend.source()));
+        QVERIFY(std::abs(app.backend.world().objects.value("a").range.y() - 2 * M_PI) < 1e-9);
+        QVERIFY(app.backend.setProperty("x_range", app.backend.properties().value("fields").toList()[0].toMap().value("value").toString()));
+        QVERIFY(std::abs(app.backend.world().objects.value("a").range.y() - 2 * M_PI) < 1e-9);
+        QVERIFY(!app.backend.setProperty("x_range", "0, zz"));
+    }
+
+    void stopsWhereAGraphDoes() {
+        App app;
+        start(app, "axes = Axes(x_range=[0, 8, 1], y_range=[-2, 2, 1])\ng = axes.plot(lambda x: np.sin(x))\na = Dot().move_to([0, -3, 0])\nself.add(axes, g, a)\nself.wait()");
+        const auto put = [&](double x, double y) {
+            const QPointF to = app.backend.world().objects.value("axes").coordinates.map(QPointF(x, y));
+            app.backend.select("a");
+            app.backend.beginDrag();
+            app.backend.dragBy(to - app.backend.world().objects.value("a").center(), 0.2);
+            app.backend.endDrag();
+            return app.backend.world().objects.value("axes").coordinates.inverted().map(app.backend.world().objects.value("a").center());
+        };
+        for (const QPointF &want : {QPointF(0, 0), QPointF(M_PI, 0), QPointF(M_PI / 2, 1), QPointF(3 * M_PI / 2, -1)}) {
+            const QPointF got = put(want.x() + 0.06, want.y() + 0.03);
+            QVERIFY2(QLineF(got, want).length() < 0.02, qPrintable(QString("%1 %2").arg(got.x()).arg(got.y())));
+        }
+        // Anywhere else it stays where it was put on the graph.
+        const QPointF got = put(1, std::sin(1.0));
+        QVERIFY(QLineF(got, QPointF(1, std::sin(1.0))).length() < 0.02);
+        // And an x that is typed keeps it there, too, moving along.
+        app.backend.setAnimating(true);
+        QVERIFY(app.backend.setProperty("x", "2"));
+        const Object dot = app.backend.world().objects.value("a");
+        QVERIFY(std::abs(dot.center().x() - 2) < 0.01);
+        const QPointF there = app.backend.world().objects.value("axes").coordinates.inverted().map(dot.center());
+        QVERIFY(std::abs(there.y() - std::sin(there.x())) < 0.01);
+        QVERIFY2(app.backend.source().contains("MoveAlongPath(a, g"), qPrintable(app.backend.source()));
+        app.backend.startMove();
+        QVERIFY(app.backend.setProperty("x", "3"));
+        QCOMPARE(app.backend.source().count("MoveAlongPath(a, g"), 2);
+        QVERIFY(std::abs(app.backend.world().objects.value("a").center().x() - 3) < 0.01);
+    }
 };
 
 QTEST_MAIN(BackendTests)

@@ -20,9 +20,10 @@ Item {
     // While a step is dragged: how many places, and where it would go.
     property int dropping: 0
     property real dropAt: -1
+    // There is room past the end, to make the last step longer.
     // How much of its own accord, and by Ctrl and the wheel, from all of the
     // film in view to a tenth of a second.
-    readonly property real fitting: (width - 48) / Math.max(1, backend.duration)
+    readonly property real fitting: (width - 112) / Math.max(1, backend.duration)
     property real zoom: 1
     readonly property real scale_: Math.max(Math.min(140, fitting), Math.min(600, zoom * Math.max(72, Math.min(140, fitting))))
     readonly property int inset: 16

@@ -82,7 +82,8 @@ bool looksLike(const Object &a, const Object &b) {
 // Where an updater puts what it moves, if it is one the canvas can write.
 std::optional<QPointF> aimOf(const World &world, const Node &updater) {
     const Node *body = updater.children.isEmpty() ? nullptr : &updater.children[0];
-    if (!body || !body->isMethodCall() || body->children[0].text != "move_to" || body->children.size() != 2 || body->positional().size() != 1)
+    if (!body || !body->isMethodCall() || body->children[0].text != "move_to" || body->children.size() != 2 || body->positional().size() != 1
+        || body->children[0].children[0].kind != Node::Name)
         return {};
     return pointIn(world, *body->positional()[0]);
 }
@@ -175,8 +176,9 @@ Edit Editor::checked(const Edit &edit, const QString &why) const {
     if (!edit.error.isEmpty())
         return edit;
     const Scene after = Scene::read(edit.applied(s), m_scene.name, m_scene.which);
-    const auto lost = [](const Scene &scene) { return scene.steps.size() - scene.understoodSteps(); };
-    return !after.problem.message.isEmpty() || lost(after) > lost(m_scene) ? refuse(why) : edit;
+    // Not for what was there before: an updater only Manim can read takes
+    // something from every step after it, a new one too.
+    return !after.problem.message.isEmpty() || after.brokenSteps() > m_scene.brokenSteps() ? refuse(why) : edit;
 }
 
 int Editor::lineStart(int position) const {
@@ -549,7 +551,11 @@ Edit Editor::attach(const QString &name, const QString &to, double time) const {
                             {name + ".add_updater(lambda " + own + ": " + own + ".move_to(" + first + ".get_center() + " + pointText(object.center() - other.center()) + "))"});
     // In the middle of a pause it goes after it, so that is where to look.
     edit.time = std::max(edit.time, time);
-    // The same goes for what follows this one already.
+    wait(&edit, name);
+    return checked(edit, Texts::tr("%1 can't be attached to %2").arg(name, to));
+}
+
+void Editor::wait(Edit *edit, const QString &name) const {
     for (const Step &step : m_scene.steps) {
         const Node *call = step.kind == Step::Change ? lastCall(&step.node, "add_updater") : nullptr;
         QList<const Node *> left;
@@ -559,12 +565,174 @@ Edit Editor::attach(const QString &name, const QString &to, double time) const {
             const Node *node = left.takeFirst();
             const Node *of = node->kind == Node::Attribute && node->text.startsWith("get_") ? &node->children[0] : nullptr;
             if (of && of->kind == Node::Name && of->text == name)
-                edit.pieces << Edit::Piece{of->end, 0, ".update()"};
+                edit->pieces << Edit::Piece{of->end, 0, ".update()"};
             for (const Node &child : node->children)
                 left << &child;
         }
     }
-    return checked(edit, Texts::tr("%1 can't be attached to %2").arg(name, to));
+}
+
+QString Editor::graphUnder(const QString &name, double time) const {
+    const World world = m_scene.at(time);
+    const QPointF at = world.objects.value(name).center();
+    for (auto each = world.shown.crbegin(); each != world.shown.crend(); ++each) {
+        const Object graph = world.objects.value(*each);
+        if (graph.kind == "plot" && *each != name && !graph.parts.isEmpty() && isGrid(world.objects.value(graph.on).kind) && isOnAxes(*each, time)
+            && distance(pointAlong(graph.parts[0].path, nearestAlong(graph.parts[0].path, at)), at) < onPath)
+            return *each;
+    }
+    return {};
+}
+
+std::optional<Editor::Tie> Editor::tieOf(const QStringList &names, double time) const {
+    if (names.size() < 2 || names.size() > 3)
+        return {};
+    const World world = m_scene.at(time);
+    QStringList lines, others;
+    for (const QString &name : names) {
+        const Object object = world.objects.value(name);
+        if (!world.shown.contains(name) || object.parts.isEmpty() || isGrid(object.kind) || object.kind == "plot")
+            return {};
+        (object.kind == "Line" && !world.updaters.contains(name) ? lines : others) << name;
+    }
+    const auto free = [&](const QString &name, const QString &to) { return !carriedBy(world, to).contains(name); };
+    if (lines.size() == 1 && others.size() == 2 && free(lines[0], others[0]) && free(lines[0], others[1])) {
+        // Each end goes to the nearer of the two.
+        const QPainterPath path = world.objects.value(lines[0]).parts[0].path;
+        const QPointF start = path.elementAt(0), end = path.currentPosition(), a = world.objects.value(others[0]).center(), b = world.objects.value(others[1]).center();
+        if (distance(start, b) + distance(end, a) < distance(start, a) + distance(end, b))
+            others.swapItemsAt(0, 1);
+        return Tie{Tie::Join, lines[0], others, {}, {}};
+    }
+    if (lines.size() == 1 && others.size() == 1 && free(lines[0], others[0]))
+        if (const QString graph = graphUnder(others[0], time); !graph.isEmpty())
+            return Tie{Tie::Touch, lines[0], others, graph, {}};
+    if (names.size() == 2 && lines.isEmpty())
+        // The one picked last goes along, if it can.
+        for (const int last : {1, 0}) {
+            const QString &name = names[last], &to = names[1 - last];
+            const QString graph = graphUnder(to, time), own = graphUnder(name, time);
+            if (!world.updaters.contains(name) && free(name, to) && !graph.isEmpty() && !own.isEmpty() && graph != own)
+                return Tie{Tie::Step, name, {to}, graph, own};
+        }
+    return {};
+}
+
+Edit Editor::tie(const Tie &tie, double time) const {
+    const World world = m_scene.at(time);
+    const QString why = Texts::tr("%1 can't be attached to %2").arg(tie.name, tie.to.join(", "));
+    QStringList points;
+    int after = insertionStep(tie.name, time);
+    QStringList used{tie.graph, tie.own, world.objects.value(tie.graph).on, world.objects.value(tie.own).on};
+    for (const QString &each : tie.to) {
+        points << (world.updaters.contains(each) ? each + ".update()" : each) + ".get_center()";
+        used << each;
+    }
+    for (const QString &each : std::as_const(used))
+        if (!each.isEmpty())
+            after = std::max(after, insertionStep(each, time));
+    const QString m = used.contains("m") ? "it" : "m";
+    const auto over = [](const QString &axes, const QString &x, const QString &graph) { return axes + ".i2gp(" + x + ", " + graph + ')'; };
+    QString call;
+    if (tie.kind == Tie::Join) {
+        call = ".put_start_and_end_on(" + points.join(", ") + ')';
+    } else {
+        const Object graph = world.objects.value(tie.graph), axes = world.objects.value(graph.on);
+        const QString x = graph.on + ".p2c(" + points[0] + ")[0]";
+        const QPainterPath &path = graph.parts[0].path;
+        const QTransform back = axes.coordinates.inverted();
+        const double first = back.map(pointAlong(path, 0)).x(), last = back.map(pointAlong(path, 1)).x();
+        // A hundredth of a tick to either side says which way the graph goes.
+        const double aside = tie.kind == Tie::Touch ? axes.step / 100 : 0;
+        const QString onto = tie.kind == Tie::Touch ? tie.graph : tie.own, on = world.objects.value(onto).on;
+        // Without a value somewhere, Manim loses the object for good.
+        for (int i = 0; i <= 50; ++i) {
+            const QString at = over(on, QString::number(first - aside + (last - first + 2 * aside) * i / 50, 'f', 9), onto);
+            if (!pointIn(world, Py::expression(at, 0, int(at.size()))))
+                return refuse(why);
+        }
+        const QString by = exactly(aside);
+        call = tie.kind == Tie::Step ? ".move_to(" + over(on, x, onto) + ')'
+                                     : ".set_angle(angle_of_vector(" + over(on, x + " + " + by, onto) + " - " + over(on, x + " - " + by, onto) + ")).move_to(" + points[0] + ')';
+    }
+    Edit edit = insertAfter(after, {tie.name + ".add_updater(lambda " + m + ": " + m + call + ", call_updater=True)"});
+    edit.time = std::max(edit.time, time);
+    wait(&edit, tie.name);
+    return checked(edit, why);
+}
+
+bool Editor::canTurnInto(const QString &name, const QString &other, double time) const {
+    const World world = m_scene.at(time);
+    const Object from = world.objects.value(name), to = world.objects.value(other);
+    // Axes are many lines, which would come out of anything else one by one.
+    return name != other && world.shown.contains(name) && !world.updaters.contains(name) && !carriedBy(world, other).contains(name) && !from.parts.isEmpty() && !to.parts.isEmpty() && isGrid(from.kind) == isGrid(to.kind);
+}
+
+Edit Editor::turnInto(const QString &name, const QString &other, double time) const {
+    const World world = m_scene.at(time);
+    const QString why = Texts::tr("%1 can't turn into %2").arg(name, other);
+    if (world.updaters.contains(name))
+        return refuse(Texts::tr("%1 goes where %2 goes. Detach it to move it by itself.").arg(name, attachedTo(world, name)));
+    if (!canTurnInto(name, other, time))
+        return refuse(why);
+    const QString change = "ReplacementTransform(" + name + ", " + other + ')';
+    for (int i = 0; i < m_scene.steps.size(); ++i) {
+        const Step &step = m_scene.steps[i];
+        if (step.kind != Step::Play || time < step.begin + instant || time > step.finish() + instant || !broughtIn(step).contains(other) || !m_scene.at(step.begin).shown.contains(name))
+            continue;
+        const auto its = std::find_if(step.animations.begin(), step.animations.end(), [&](const Animation &each) { return each.target == other; });
+        const bool busy = std::any_of(step.animations.begin(), step.animations.end(), [&](const Animation &each) { return each.target == name; });
+        // Anything more it was told was for coming in.
+        if (busy || its->node.children.size() != 2)
+            continue;
+        Edit edit;
+        edit.pieces = {{its->node.start, its->node.end - its->node.start, change}};
+        // Brought in by a Write it may have taken longer.
+        const Scene after = Scene::read(edit.applied(s), m_scene.name, m_scene.which);
+        edit.time = i < after.steps.size() ? after.steps[i].finish() : step.finish();
+        return checked(edit, why);
+    }
+    return checked(insertAfter(std::max(insertionStep(name, time), insertionStep(other, time)), {"self.play(" + change + ')'}), why);
+}
+
+std::optional<double> Editor::angle(const QString &name, double time) const {
+    const World world = m_scene.at(time);
+    const Object object = world.objects.value(name);
+    static const QSet<QString> round{"Circle", "Dot", "Axes", "NumberPlane", "plot"};
+    if (object.parts.isEmpty() || round.contains(object.kind))
+        return {};
+    double all = 0;
+    if (object.kind == "Line" || object.kind == "Arrow") {
+        const QPainterPath &path = object.parts[0].path;
+        const QPointF way = path.currentPosition() - QPointF(path.elementAt(0));
+        // One that follows something is turned by that.
+        if (world.updaters.contains(name) || path.elementCount() != 2)
+            return {};
+        all = std::atan2(way.y(), way.x()) * 180 / M_PI;
+    } else {
+        if (!isMeasured(name, time))
+            return {};
+        for (const Site &site : sites(name, time))
+            for (const Node *call : chainCalls(*site.chain))
+                if (call->children[0].text == "rotate") {
+                    const auto by = degrees(call->positional().value(0));
+                    if (!by)
+                        return {};
+                    all += *by;
+                }
+        for (const Step &step : m_scene.steps)
+            for (const Animation &animation : step.animations)
+                if (step.begin < time - instant && animation.target == name && (animation.kind == "Rotate" || animation.kind == "Rotating") && !returns(step, animation)) {
+                    const Node *given = animation.node.positional().size() > 1 ? animation.node.positional()[1] : animation.node.argument("angle");
+                    const auto by = given ? degrees(given) : std::optional(animation.kind == "Rotate" ? 180.0 : 360.0);
+                    if (!by)
+                        return {};
+                    all += *by;
+                }
+    }
+    all = std::round(all * 100) / 100;
+    all -= 360 * std::ceil((all - 180) / 360);
+    return all;
 }
 
 Edit Editor::detach(const QString &name, double time) const {
@@ -1348,9 +1516,14 @@ Edit Editor::removeObjects(const QStringList &names, double time) const {
                 then = step.finish();
         const QPointF at = world.objects.value(name).center();
         const World after = now.at(then);
-        if (!after.objects.contains(name) || distance(after.objects.value(name).center(), at) < 0.015)
+        const Object was = world.objects.value(name), is = after.objects.value(name);
+        const auto shape = [](const Object &object) { return QPointF(object.bounds().width(), object.bounds().height()); };
+        const bool turned = was.kind == "Line" && !was.parts.isEmpty() && distance(shape(was), shape(is)) > 0.01;
+        if (!after.objects.contains(name) || (distance(is.center(), at) < 0.015 && !turned))
             continue;
-        const Edit stay = Editor(text, now).place(name, at, then, false);
+        const QPainterPath path = turned ? was.parts[0].path : QPainterPath();
+        const Edit stay = turned ? Editor(text, now).append(name, "put_start_and_end_on(" + pointText(path.elementAt(0)) + ", " + pointText(path.currentPosition()) + ')', then)
+                                 : Editor(text, now).place(name, at, then, false);
         if (!stay.error.isEmpty() || stay.pieces.isEmpty())
             continue;
         text = stay.applied(text);
@@ -1385,11 +1558,11 @@ Edit Editor::duplicate(const QStringList &names, double time, QStringList *made)
         // On the same axes it would hide the one it was made from.
         if (const Node *color = root->argument("color"); color && isPlot(*root) && !copies.contains(callee.children[0].text))
             line.replace(color->start - root->start, color->end - color->start, graphColor());
+        const QPointF aside(0.5, -0.5);
         // A line is where its ends are, and keeps them to be dragged by.
         const auto ends = lineEnds(name, time);
         if (ends) {
             const Node *a = constructorArgument(*root, "start"), *b = constructorArgument(*root, "end");
-            const QPointF aside(0.5, -0.5);
             Edit moved;
             moved.pieces = {{a->start - root->start, a->end - a->start, pointText(ends->first + aside)},
                             {b->start - root->start, b->end - b->start, pointText(ends->second + aside)}};
@@ -1427,9 +1600,13 @@ Edit Editor::duplicate(const QStringList &names, double time, QStringList *made)
                 }
             }
         }
+        // What turned a line without a word of how far, its ends tell.
+        const bool tied = object.kind == "Line" && std::any_of(all.begin(), all.end(), [](const Site &site) { return lastCall(site.chain, "add_updater"); });
+        if (tied)
+            line += ".put_start_and_end_on(" + pointText(QPointF(object.parts[0].path.elementAt(0)) + aside) + ", " + pointText(object.parts[0].path.currentPosition() + aside) + ')';
         // A graph is where its axes are, unless it went off by itself.
-        if (!ends && (!isPlot(*root) || !isOnAxes(name, time)))
-            line += ".move_to(" + pointText(object.center() + QPointF(0.5, -0.5)) + ')';
+        else if (!ends && (!isPlot(*root) || !isOnAxes(name, time)))
+            line += ".move_to(" + pointText(object.center() + aside) + ')';
         // Over several lines it needs brackets round it.
         if (line.contains('\n'))
             line = '(' + line + ')';

@@ -10,11 +10,12 @@
 namespace Py {
 
 struct Node {
-    enum Kind { Number, String, Name, List, Call, Attribute, Unary, Binary, Lambda, Other };
+    enum Kind { Number, String, Name, List, Call, Attribute, Unary, Binary, Lambda, Index, Other };
     Kind kind = Other;
     double number = 0;
     // A string's value, a name, an attribute's name, or an operator.
     QString text;
+    // Index: what is counted into, then the place in it.
     // Lambda: its one parameter is the text and its body the child.
     // Call: the callee, then the arguments. Attribute: what it is read from.
     QList<Node> children;

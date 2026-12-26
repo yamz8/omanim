@@ -23,7 +23,7 @@ Item {
         radius: qsTr("Radius"), side_length: qsTr("Side"), width: qsTr("Width"), height: qsTr("Height"),
         n: qsTr("Points"), outer_radius: qsTr("Radius"), font_size: qsTr("Size"), fill_opacity: qsTr("Fill"),
         stroke_width: qsTr("Outline"), x_range: qsTr("X range"), y_range: qsTr("Y range"), x_length: qsTr("Width"),
-        y_length: qsTr("Height"), function: qsTr("Function of x")
+        y_length: qsTr("Height"), function: qsTr("Function of x"), angle: qsTr("Angle")
     })
     readonly property var effects: ["Create", "Write", "FadeIn", "GrowFromCenter", "SpinInFromNothing", "Indicate", "Rotate",
                                     "Uncreate", "Unwrite", "FadeOut", "ShrinkToCenter"]
@@ -206,7 +206,7 @@ Item {
             }
             // Movement.
             GridLayout {
-                visible: (inspector.what.rider || "") !== "" || (inspector.what.attaches || "") !== "" || (inspector.what.attached || "") !== "" || (inspector.what.correcting || inspector.what.anew) === true
+                visible: (inspector.what.rider || "") !== "" || (inspector.what.attaches || "") !== "" || (inspector.what.attached || "") !== "" || !!inspector.what.tie || !!inspector.what.turns || (inspector.what.correcting || inspector.what.anew) === true
                 Layout.fillWidth: true
                 columns: inspector.wide ? 2 : 1
                 rowSpacing: 10
@@ -228,6 +228,28 @@ Item {
                     text: qsTr("Attach %1 to %2").arg(inspector.what.attaches || "").arg(inspector.what.to || "")
                     hint: qsTr("From here on it stays beside it, wherever that goes (L)")
                     onClicked: backend.attach()
+                }
+                ActionButton {
+                    objectName: "tie"
+                    readonly property string tie: inspector.what.tie || ""
+                    readonly property var to: inspector.what.ties || []
+                    visible: tie !== ""
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: tie === "" ? "" : tie === "touch" ? qsTr("Keep %1 touching %2").arg(inspector.what.tied).arg(to[0])
+                        : tie === "step" ? qsTr("Keep %1 in step with %2").arg(inspector.what.tied).arg(to[0])
+                        : qsTr("Keep %1 between %2 and %3").arg(inspector.what.tied).arg(to[0]).arg(to[1])
+                    hint: "K"
+                    onClicked: backend.tie()
+                }
+                ActionButton {
+                    objectName: "turnInto"
+                    visible: !!inspector.what.turns
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: qsTr("Turn %1 into %2").arg(inspector.what.turns || "").arg(inspector.what.into || "")
+                    hint: "I"
+                    onClicked: backend.turnInto()
                 }
                 ActionButton {
                     objectName: "detach"

@@ -115,7 +115,9 @@ QString Stage::objectAt(QPointF point, bool picked) const {
         if (selection.contains(*name) && (on || drawn || near || inside))
             return over.isEmpty() || size <= covering ? *name : over;
         if (on && over.isEmpty()) {
-            over = onLine.isEmpty() ? *name : onLine;
+            // A dot is easy to miss, and a line across it is long.
+            const QRectF line = world.objects.value(onLine).bounds();
+            over = onLine.isEmpty() || (!words && size < 0.36 && std::max(line.width(), line.height()) > 2 * std::max(box.width(), box.height())) ? *name : onLine;
             covering = size;
             if (selection.isEmpty())
                 return over;

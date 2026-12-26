@@ -115,6 +115,11 @@ public:
     // what the picked one is attached to.
     Q_INVOKABLE void attach();
     Q_INVOKABLE void detach();
+    // A line touching a graph, points on two graphs in step, or a line between
+    // two objects, from here on.
+    Q_INVOKABLE void tie();
+    // The first of two picked turns into the other.
+    Q_INVOKABLE void turnInto();
     // On the axes picked, or the last ones on screen, or new ones.
     Q_INVOKABLE void addGraph();
     Q_INVOKABLE void toggle(const QString &name);
@@ -252,6 +257,7 @@ private:
     QHash<QString, QRectF> m_still;
     // The paths what is dragged could rest on, and the one it does.
     QList<QPair<QString, QPainterPath>> m_paths;
+    QHash<QString, QList<QPointF>> m_landmarks;
     QString m_along;
     bool m_dragging = false;
     bool m_anew = false;

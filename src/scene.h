@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QMap>
 #include <QPainterPath>
+#include <QSet>
 #include <QStringList>
 #include <QTransform>
 
@@ -33,6 +34,9 @@ struct Object {
     QList<Part> parts;
     // From the numbers on its axes to the frame, for Axes and NumberPlane.
     QTransform coordinates;
+    // What a graph is of, and the axes it is on.
+    Py::Node function;
+    QString on;
     // How thick an arrow is when it is long enough.
     double arrowWidth = 6;
     QPointF range, heights;
@@ -54,6 +58,8 @@ struct World {
     // What keeps an object in its place beside another: the lambda given to
     // its add_updater().
     QHash<QString, Py::Node> updaters;
+    // Those of them that can't be read, and leave it wherever it is.
+    QSet<QString> unread;
     QColor background = Qt::black;
 
     void show(const QString &name);
@@ -81,6 +87,8 @@ struct Step {
     double duration = 0;
     // Everything in it shows on the canvas as Manim would draw it.
     bool understood = true;
+    // It does so but for an updater from before it that can't be read.
+    bool sound = true;
 
     bool timed() const { return kind == Play || kind == Wait; }
     double finish() const { return begin + duration; }
@@ -108,6 +116,8 @@ public:
     // What makes this object as it is at `time`, the last of several.
     const Step *definition(const QString &object, double time = 1e300) const;
     int understoodSteps() const;
+    // Steps that can't be read themselves, whatever goes on beside them.
+    int brokenSteps() const;
 };
 
 // What each kind of object calls its arguments when they are given in order.
@@ -122,6 +132,8 @@ bool isLoop(const QString &kind);
 // The object an updater reads its place from, as in
 // `label.add_updater(lambda m: m.move_to(dot.get_center() + [0, 1, 0]))`.
 QString attachedTo(const World &world, const QString &name);
+// Everything its updater names.
+QStringList followed(const World &world, const QString &name);
 // What it is attached to, what that is attached to, and so on.
 QStringList carriedBy(const World &world, const QString &name);
 // Whether this animation is of something that is there before and after it, so
@@ -136,6 +148,11 @@ std::optional<QPointF> pointIn(World world, const Py::Node &node);
 // Manim's point_from_proportion(), and the proportion nearest to a point.
 QPointF pointAlong(const QPainterPath &path, double proportion);
 double nearestAlong(const QPainterPath &path, QPointF point);
+// Where a path is this far across, the nearest to a point if it is more than once.
+std::optional<QPointF> pointAcross(const QPainterPath &path, double x, QPointF near);
+// The places on a graph or a line worth stopping at: its ends, and of a graph
+// where it is zero and its crests.
+QList<QPointF> landmarks(const World &world, const Object &object);
 // The longest stretch of these axes, or what of it isn't far off them, where a
 // function has values. Manim draws nothing of a graph that has none somewhere.
 std::optional<QPointF> stretchOf(const Py::Node &function, const Object &axes);

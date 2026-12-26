@@ -77,6 +77,12 @@ ApplicationWindow {
             Qt.callLater(inspector.editText)
     }
     function home() { stage.forceActiveFocus() }
+    // What is being typed in a field counts from here on. The code always does,
+    // and whoever types there goes on typing.
+    function settled() {
+        if (!code.code.activeFocus)
+            home()
+    }
     function toggleCode() {
         showCode = !showCode
         if (showCode)
@@ -211,6 +217,8 @@ ApplicationWindow {
     Shortcut { sequence: "Shift+Down"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, -1) }
     Shortcut { sequence: "F"; enabled: win.keys; onActivated: backend.follow() }
     Shortcut { sequence: "L"; enabled: win.keys; onActivated: backend.attach() }
+    Shortcut { sequence: "K"; enabled: win.keys; onActivated: backend.tie() }
+    Shortcut { sequence: "I"; enabled: win.keys; onActivated: backend.turnInto() }
     Shortcut { sequence: "X"; enabled: win.keys; onActivated: backend.takeAway() }
     Shortcut { sequence: "N"; enabled: win.keys; onActivated: backend.startMove() }
     Shortcut { sequence: "Ctrl+D"; enabled: win.keys; onActivated: backend.duplicate() }
@@ -228,8 +236,8 @@ ApplicationWindow {
     }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !win.asking; onActivated: backend.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: !win.asking; onActivated: backend.redo() }
-    Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: { win.home(); backend.save() } }
-    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: { win.home(); backend.saveAs() } }
+    Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: { win.settled(); backend.save() } }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: { win.settled(); backend.saveAs() } }
     Shortcut { sequence: "Ctrl+O"; enabled: !win.asking; onActivated: win.leaveFor(backend.openDialog) }
     Shortcut { sequence: "Ctrl+N"; enabled: !win.asking; onActivated: win.leaveFor(backend.newFile) }
 
@@ -866,6 +874,7 @@ ApplicationWindow {
                         "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
                         "F", qsTr("Move along a curve"), "N", qsTr("Start another move"),
                         "L", qsTr("Attach one object to another, or detach it"), "R", qsTr("Preview with Manim"),
+                        "K", qsTr("Keep a line on a graph, or between two objects"), "I", qsTr("Turn one object into another"),
                         "X", qsTr("Fade out"), "J", qsTr("Play with the one before"),
                         "+ −", qsTr("Resize"), "Ctrl+Shift+E", qsTr("Export"),
                         ", .", qsTr("Turn"), "Ctrl+Z", qsTr("Undo"),

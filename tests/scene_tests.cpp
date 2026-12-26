@@ -726,6 +726,31 @@ private slots:
         const QRectF box = s.at(2).objects.value("a").bounds();
         QVERIFY(std::abs(box.width() - 4) < 0.01 && std::abs(box.height() - 3) < 0.01);
     }
+
+    // Letters bend into letters, and a shape comes apart into as many as there
+    // are, all but one of them out of nothing, as in Manim.
+    void lettersBendIntoOthers() {
+        const auto halfway = [](const QString &a, const QString &b) {
+            const Scene scene = Scene::read("from manim import *\nclass A(Scene):\n    def construct(self):\n        a = " + a + "\n        b = " + b
+                                            + "\n        self.add(a)\n        self.play(ReplacementTransform(a, b))\n");
+            Q_ASSERT(scene.steps.size() == 4);
+            return scene.at(0.5).objects.value("a").parts;
+        };
+        const QList<Part> words = halfway("Text(\"ab\")", "Text(\"cdef\", color=RED)");
+        QCOMPARE(words.size(), 4);
+        QCOMPARE(words[0].fillOpacity, 1.0);
+        QCOMPARE(words[1].fillOpacity, 0.5);
+        QCOMPARE(words[2].fillOpacity, 1.0);
+        const QList<Part> shape = halfway("Circle(fill_opacity=1)", "Text(\"abc\")");
+        QCOMPARE(shape.size(), 3);
+        QCOMPARE(shape[0].fillOpacity, 1.0);
+        QCOMPARE(shape[2].fillOpacity, 0.5);
+        // An open line has no edge back to where it began.
+        const QList<Part> line = halfway("Square()", "Line(start=[-1, 0, 0], end=[1, 0, 0])");
+        QCOMPARE(line.size(), 1);
+        const QPainterPath path = line[0].path;
+        QVERIFY(QLineF(path.elementAt(0), path.currentPosition()).length() > 0.5);
+    }
 };
 
 QTEST_MAIN(SceneTests)

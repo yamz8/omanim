@@ -151,6 +151,33 @@ bool sameShape(const QPainterPath &a, const QPainterPath &b) {
     return true;
 }
 
+// The same line in more curves: each in as many even parts as it takes.
+QList<Curve> cut(const QList<Curve> &curves, qsizetype count) {
+    if (curves.isEmpty() || count <= curves.size())
+        return curves;
+    QList<Curve> all;
+    for (qsizetype i = 0, done = 0; i < curves.size(); ++i) {
+        const qsizetype upTo = ((i + 1) * count + curves.size() - 1) / curves.size(), parts = upTo - done;
+        done = upTo;
+        const auto &p = curves[i].points;
+        // The slope at a point of it, for the handles of a part.
+        const auto slope = [&](double t) {
+            const double u = 1 - t;
+            return (p[1] - p[0]) * (3 * u * u) + (p[2] - p[1]) * (6 * u * t) + (p[3] - p[2]) * (3 * t * t);
+        };
+        for (qsizetype k = 0; k < parts; ++k) {
+            const double from = double(k) / double(parts), to = double(k + 1) / double(parts);
+            Curve part;
+            part.points[0] = curves[i].at(from);
+            part.points[3] = curves[i].at(to);
+            part.points[1] = part.points[0] + slope(from) * (to - from) / 3;
+            part.points[2] = part.points[3] - slope(to) * (to - from) / 3;
+            all << part;
+        }
+    }
+    return all;
+}
+
 QPainterPath mixPaths(const QPainterPath &a, const QPainterPath &b, double t) {
     if (sameShape(a, b)) {
         QPainterPath path = a;
@@ -160,14 +187,40 @@ QPainterPath mixPaths(const QPainterPath &a, const QPainterPath &b, double t) {
         }
         return path;
     }
-    // Shapes of different make meet as polygons with as many corners.
-    constexpr int corners = 160;
-    QPolygonF shape;
-    for (int i = 0; i < corners; ++i) {
-        const QPointF from = a.pointAtPercent(double(i) / corners), to = b.pointAtPercent(double(i) / corners);
-        shape << from + (to - from) * t;
+    // As Manim does it: outline by outline, the one of fewer curves cut into as
+    // many. One without a counterpart comes out of the end of the last.
+    const auto outlines = [](const QPainterPath &path) {
+        QList<QList<Curve>> all;
+        const QList<Curve> curves = curvesOf(path);
+        for (int i = 0, k = 0; i < path.elementCount(); ++i) {
+            const QPainterPath::Element element = path.elementAt(i);
+            if (element.isMoveTo())
+                all << QList<Curve>();
+            else if (element.type != QPainterPath::CurveToDataElement)
+                all.last() << curves[k++];
+        }
+        all.removeIf([](const QList<Curve> &each) { return each.isEmpty(); });
+        return all;
+    };
+    const QList<QList<Curve>> from = outlines(a), to = outlines(b);
+    if (from.isEmpty() || to.isEmpty())
+        return t < 0.5 ? a : b;
+    const auto nth = [](const QList<QList<Curve>> &all, qsizetype n) {
+        if (n < all.size())
+            return all[n];
+        const QPointF end = all.last().last().points[3];
+        return QList<Curve>{Curve{{end, end, end, end}, 0}};
+    };
+    QPainterPath path;
+    for (qsizetype n = 0; n < std::max(from.size(), to.size()); ++n) {
+        const qsizetype count = std::max(nth(from, n).size(), nth(to, n).size());
+        const QList<Curve> one = cut(nth(from, n), count), two = cut(nth(to, n), count);
+        const auto between = [&](qsizetype i, int k) { return one[i].points[k] + (two[i].points[k] - one[i].points[k]) * t; };
+        path.moveTo(between(0, 0));
+        for (qsizetype i = 0; i < count; ++i)
+            path.cubicTo(between(i, 1), between(i, 2), between(i, 3));
     }
-    return polygon(shape);
+    return path;
 }
 
 Part mixParts(const Part &a, const Part &b, double t) {
@@ -188,25 +241,75 @@ void fade(QList<Part> &parts, double opacity) {
     }
 }
 
-QList<Part> mixObjects(const QList<Part> &a, const QList<Part> &b, double t) {
+QList<Part> mixObjects(const Object &a, const Object &b, double t) {
+    const QList<Part> &one = a.parts, &two = b.parts;
     if (t <= 0)
-        return a;
+        return one;
     if (t >= 1)
-        return b;
+        return two;
     QList<Part> mixed;
-    if (a.size() == b.size() && (a.size() == 1 || std::equal(a.begin(), a.end(), b.begin(), [](const Part &x, const Part &y) {
-            return sameShape(x.path, y.path);
-        }))) {
-        for (int i = 0; i < a.size(); ++i)
-            mixed << mixParts(a[i], b[i], t);
+    const auto pairwise = [&](const QList<Part> &from, const QList<Part> &to) {
+        for (int i = 0; i < from.size(); ++i)
+            mixed << mixParts(from[i], to[i], t);
         return mixed;
+    };
+    if (one.size() == two.size() && (one.size() == 1 || std::equal(one.begin(), one.end(), two.begin(), [](const Part &x, const Part &y) {
+            return sameShape(x.path, y.path);
+        })))
+        return pairwise(one, two);
+    // To Manim a shape is itself, with an arrow's head under it, and a text is
+    // nothing but its letters.
+    struct Family {
+        QList<Part> own, under;
+    };
+    const auto family = [](const Object &object) -> std::optional<Family> {
+        if (object.kind == "Text" || object.kind == "MathTypst")
+            return Family{{}, object.parts};
+        if (object.kind == "Arrow" && object.parts.size() == 2)
+            return Family{{object.parts[0]}, {object.parts[1]}};
+        return object.parts.size() == 1 ? std::optional(Family{object.parts, {}}) : std::nullopt;
+    };
+    auto from = family(a), to = family(b);
+    if (!from || !to || one.isEmpty() || two.isEmpty()) {
+        // One that became something else before: it fades into the other.
+        QList<Part> out = one, in = two;
+        fade(out, 1 - t);
+        fade(in, t);
+        return out + in;
     }
-    // Letters have no counterpart in another text or shape: one fades into
-    // the other. Manim bends them, which looks much the same at speed.
-    QList<Part> from = a, to = b;
-    fade(from, 1 - t);
-    fade(to, t);
-    return from + to;
+    // What meets a text goes among the letters itself.
+    for (const auto &[text, other] : {std::pair(&*from, &*to), std::pair(&*to, &*from)})
+        if (text->own.isEmpty() && !other->own.isEmpty())
+            other->under << other->own.takeFirst();
+    const qsizetype count = std::max(from->under.size(), to->under.size());
+    // Too few letters: they come more than once, all but the first unseen.
+    const auto fill = [count](Family &family, const Object &object) {
+        QList<Part> all;
+        const qsizetype has = family.under.size();
+        for (qsizetype i = 0, last = -1; i < count; ++i) {
+            if (has == 0) {
+                Part point = family.own[0];
+                const QPointF at = object.center();
+                point.path = QPainterPath(at);
+                point.path.lineTo(at);
+                // QPainterPath leaves out a line that goes nowhere.
+                if (point.path.elementCount() < 2)
+                    point.path.cubicTo(at, at, at + QPointF(1e-9, 0));
+                all << point;
+                continue;
+            }
+            const qsizetype which = i * has / count;
+            QList<Part> part{family.under[which]};
+            if (which == last)
+                fade(part, 0);
+            last = which;
+            all << part;
+        }
+        family.under = all;
+    };
+    fill(*from, a);
+    fill(*to, b);
+    return pairwise(from->own + from->under, to->own + to->under);
 }
 
 // How far along part i of n is when each starts a little after the last.
@@ -266,6 +369,8 @@ class Runner {
 public:
     explicit Runner(World &world) : w(world) {}
     bool unknown = false;
+    // An updater that can't be read is at work.
+    bool stale = false;
 
     std::optional<double> number(const Node *node) {
         if (!node)
@@ -309,8 +414,22 @@ public:
                 value = std::pow(*a, *b);
             return std::isfinite(value) ? std::optional(value) : std::nullopt;
         }
-        case Node::Call:
+        case Node::Call: {
+            // m.get_x(), and the way from one point to another.
+            if (node->isMethodCall() && node->children.size() == 1 && (node->children[0].text == "get_x" || node->children[0].text == "get_y"))
+                if (const Object *object = objectAt(&node->children[0].children[0]))
+                    return node->children[0].text == "get_x" ? object->center().x() : object->center().y();
+            if (node->isCall("angle_of_vector") && node->children.size() == 2) {
+                const auto way = point(&node->children[1]);
+                return way ? std::optional(std::atan2(way->y(), way->x())) : std::nullopt;
+            }
             return function(*node);
+        }
+        case Node::Index: {
+            const auto place = number(&node->children[1]);
+            const auto from = place && (*place == 0 || *place == 1) ? point(&node->children[0]) : std::nullopt;
+            return from ? std::optional(*place == 0 ? from->x() : from->y()) : std::nullopt;
+        }
         case Node::Attribute:
             if (node->children[0].kind == Node::Name && (node->children[0].text == "np" || node->children[0].text == "math")
                 && (node->text == "pi" || node->text == "e"))
@@ -423,6 +542,18 @@ public:
                 const auto x = number(given[0]), y = number(given[1]);
                 return x && y ? std::optional(object->coordinates.map(QPointF(*x, *y))) : std::nullopt;
             }
+            if ((method.text == "p2c" || method.text == "point_to_coords") && isGrid(object->kind) && given.size() == 1) {
+                const auto at = point(given[0]);
+                return at ? std::optional(object->coordinates.inverted().map(*at)) : std::nullopt;
+            }
+            // Where a graph is over an x, on or past the stretch it is drawn.
+            if ((method.text == "i2gp" || method.text == "input_to_graph_point") && isGrid(object->kind) && given.size() == 2) {
+                const auto x = number(given[0]);
+                const Object *graph = objectAt(given[1]);
+                const Object *axes = graph && graph->kind == "plot" ? objectNamed(graph->on) : nullptr;
+                const auto y = x && axes ? valueAt(graph->function, *x) : std::nullopt;
+                return y ? std::optional(axes->coordinates.map(QPointF(*x, *y))) : std::nullopt;
+            }
             const QRectF box = object->bounds();
             static const QHash<QString, QPointF> sides{
                 {"get_center", {0, 0}}, {"get_top", {0, 1}}, {"get_bottom", {0, -1}}, {"get_left", {-1, 0}}, {"get_right", {1, 0}},
@@ -471,9 +602,10 @@ public:
         // Put in its own place first, which here it always is.
         if (node && node->isMethodCall() && node->children[0].text == "update" && node->children.size() == 1)
             node = &node->children[0].children[0];
-        if (!node || node->kind != Node::Name)
-            return nullptr;
-        const auto it = w.objects.constFind(node->text);
+        return node && node->kind == Node::Name ? objectNamed(node->text) : nullptr;
+    }
+    const Object *objectNamed(const QString &name) {
+        const auto it = w.objects.constFind(name);
         return it == w.objects.constEnd() ? nullptr : &*it;
     }
 
@@ -649,6 +781,8 @@ public:
         part.strokeWidth = numberOr(call.argument("stroke_width"), 4);
         part.strokeOpacity = numberOr(call.argument("stroke_opacity"), 1);
         object.parts = {part};
+        object.function = *function;
+        object.on = call.children[0].children[0].text;
         return true;
     }
 
@@ -763,6 +897,15 @@ public:
         const bool given = text && text->kind == Node::String;
         unknown |= !given;
         const QString words = given ? text->text : "…";
+        // Shaping them takes longer than all else in a scene, which is read
+        // again and again under a drag, with the same words in it.
+        static QHash<QStringList, QList<Part>> shaped;
+        const auto told = [](const Node *node) { return node ? node->text : QString(); };
+        const QStringList key{words, told(family), told(weight), told(slant)};
+        if (const auto known = shaped.constFind(key); known != shaped.constEnd())
+            return *known;
+        if (shaped.size() > 500)
+            shaped.clear();
         QFont font(family && family->kind == Node::String && !family->text.isEmpty() ? family->text : QString("serif"));
         // Manim names no font by default, and the Pango it comes with picks a serif.
         // Hinting would round the outlines to whole pixels.
@@ -799,7 +942,7 @@ public:
                 }
             }
         }
-        return centered(parts);
+        return *shaped.insert(key, centered(parts));
     }
 
     QList<Part> equation(const Node *source) {
@@ -948,21 +1091,42 @@ public:
                     part.strokeWidth = numberOr(width, part.strokeWidth);
                 }
             }
-        } else if (method == "add_updater" && first && call.children.size() == 2 && first->kind == Node::Lambda && !object.name.isEmpty()) {
+        } else if (method == "add_updater" && first && call.children.size() == (call.argument("call_updater") ? 3 : 2) && first->kind == Node::Lambda && !object.name.isEmpty()) {
             // Only one that places it, by itself: `lambda m: m.move_to(…)`.
             const Node &body = first->children[0];
+            // Or that first turns a line, or puts its two ends.
             const auto calls = chainCalls(body);
-            static const QSet<QString> placing{"move_to", "next_to", "shift", "set_x", "set_y"};
-            unknown |= calls.size() != 1 || !placing.contains(calls[0]->children[0].text) || calls[0]->children[0].text == "shift"
+            static const QSet<QString> placing{"move_to", "next_to", "set_x", "set_y", "put_start_and_end_on"};
+            const bool turns = calls.size() == 2 && calls[0]->children[0].text == "set_angle" && calls[1]->children[0].text == "move_to";
+            unknown |= !(turns || (calls.size() == 1 && placing.contains(calls[0]->children[0].text)))
                 || calls[0]->children[0].children[0].kind != Node::Name || calls[0]->children[0].children[0].text != first->text || w.updaters.contains(object.name);
             if (!unknown) {
                 // Manim reads it on every frame, and so must this be able to.
                 Object there = object;
-                apply(there, *calls[0]);
+                for (const Node *each : calls)
+                    apply(there, *each);
                 w.updaters.insert(object.name, *first);
+                if (unknown)
+                    w.unread.insert(object.name);
+                else if (const Node *now = call.argument("call_updater"); now && now->text == "True")
+                    object = there;
             }
         } else if (method == "clear_updaters" && call.children.size() == 1) {
             w.updaters.remove(object.name);
+            w.unread.remove(object.name);
+        } else if (method == "set_angle" && first && object.kind == "Line" && object.parts.size() == 1 && object.parts[0].path.elementCount() == 2) {
+            const QPointF start = object.parts[0].path.elementAt(0), way = QPointF(object.parts[0].path.elementAt(1)) - start;
+            unknown |= call.children.size() != 2;
+            const double by = numberOr(first, 0) - std::atan2(way.y(), way.x());
+            object.transform(QTransform::fromTranslate(-start.x(), -start.y()) * QTransform().rotateRadians(by) * QTransform::fromTranslate(start.x(), start.y()));
+        } else if (method == "put_start_and_end_on" && first && second && object.kind == "Line" && object.parts.size() == 1 && object.parts[0].path.elementCount() == 2) {
+            const auto from = point(first), to = point(second);
+            // Without any length there is no way for it to turn.
+            unknown |= call.children.size() != 3 || !from || !to || *from == *to;
+            if (from && to) {
+                object.parts[0].path = QPainterPath(*from);
+                object.parts[0].path.lineTo(*to);
+            }
         } else if (method == "set_opacity" && first) {
             for (Part &part : object.parts)
                 part.fillOpacity = part.strokeOpacity = numberOr(first, 1);
@@ -1041,7 +1205,7 @@ public:
                     early.apply(target, *call);
             unknown |= early.unknown;
             w.show(animation.target);
-            object.parts = mixObjects(from.parts, target.parts, t);
+            object.parts = mixObjects(from, target, t);
             if (t > 0)
                 object.coordinates = target.coordinates;
         } else if (appearing().contains(kind)) {
@@ -1106,13 +1270,23 @@ public:
                 unknown = true;
                 return;
             }
+            // One about to be put elsewhere by its updater is that by the time
+            // Manim looks.
+            if (w.updaters.contains(other->name)) {
+                unknown |= carriedBy(w, other->name).contains(animation.target);
+                Object there = *other;
+                for (const Node *call : chainCalls(w.updaters[other->name].children[0]))
+                    apply(there, *call);
+                unknown |= QLineF(there.center(), other->center()).length() > 0.02;
+            }
             w.show(animation.target);
             if (kind == "ReplacementTransform" && done) {
                 const QString name = other->name;
+                object.parts = mixObjects(object, *other, t);
                 w.shown.removeAll(animation.target);
                 w.show(name);
             } else {
-                object.parts = mixObjects(object.parts, other->parts, t);
+                object.parts = mixObjects(object, *other, t);
             }
         } else if (kind == "MoveAlongPath") {
             const Node *given = animation.node.positional().value(1);
@@ -1196,11 +1370,16 @@ public:
             // One being drawn is put there whole, and then drawn in part.
             const Object now = w.objects.value(name);
             Object object = drawn ? before.objects.value(name) : now;
-            const QPointF from = object.center();
+            const QRectF from = object.bounds();
+            const bool known = std::exchange(unknown, false);
             for (const Node *call : chainCalls(found->children[0]))
                 apply(object, *call);
+            stale |= unknown && w.unread.contains(name);
+            unknown = known || (unknown && !w.unread.contains(name));
             if (drawn) {
-                const QPointF by = object.center() - from;
+                const QPointF by = object.center() - from.center();
+                // Turned as it is drawn, it isn't the picture it was.
+                unknown |= std::abs(object.bounds().width() - from.width()) + std::abs(object.bounds().height() - from.height()) > 1e-6;
                 object = now;
                 for (Part &part : object.parts)
                     part.path.translate(by);
@@ -1226,6 +1405,7 @@ public:
                 made.name = step.name;
                 w.objects.insert(step.name, made);
                 w.updaters.remove(step.name);
+                w.unread.remove(step.name);
                 w.shown.removeAll(step.name);
             } else if (const auto value = number(&step.node)) {
                 w.numbers.insert(step.name, *value);
@@ -1471,29 +1651,43 @@ bool isKnownKind(const QString &kind) {
 
 bool isGrid(const QString &kind) { return kind == "Axes" || kind == "NumberPlane"; }
 
-QString attachedTo(const World &world, const QString &name) {
+QStringList followed(const World &world, const QString &name) {
     const auto updater = world.updaters.constFind(name);
     if (updater == world.updaters.constEnd())
         return {};
-    // The one object its call names.
+    QStringList all;
     QList<const Node *> left;
     for (const Node *call : chainCalls(updater->children[0]))
         left << call->positional();
     while (!left.isEmpty()) {
         const Node *node = left.takeFirst();
-        if (node->kind == Node::Name && world.objects.contains(node->text))
-            return node->text;
+        if (node->kind == Node::Name && world.objects.contains(node->text) && !all.contains(node->text))
+            all << node->text;
         for (const Node &child : node->children)
             left << &child;
     }
-    return {};
+    return all;
+}
+
+QString attachedTo(const World &world, const QString &name) {
+    // Read off the axes or a graph, it still goes where a point goes.
+    const QStringList all = followed(world, name);
+    for (const QString &each : all)
+        if (const QString kind = world.objects.value(each).kind; !isGrid(kind) && kind != "plot")
+            return each;
+    return all.value(0);
 }
 
 QStringList carriedBy(const World &world, const QString &name) {
-    QStringList all;
+    QStringList all, left = followed(world, name);
     // Written by hand, they may go round in a ring.
-    for (QString at = attachedTo(world, name); !at.isEmpty() && !all.contains(at); at = attachedTo(world, at))
+    while (!left.isEmpty()) {
+        const QString at = left.takeFirst();
+        if (all.contains(at))
+            continue;
         all << at;
+        left << followed(world, at);
+    }
     return all;
 }
 
@@ -1539,6 +1733,25 @@ bool isLoop(const QString &kind) {
 
 bool isPath(const QString &kind) { return isLoop(kind) || kind == "Line" || kind == "Arrow" || kind == "plot"; }
 
+// Where along a path this goes from below zero to above it, or back.
+static QList<QPointF> crossings(const QPainterPath &path, const std::function<double(QPointF)> &value) {
+    QList<QPointF> all;
+    for (const Curve &curve : curvesOf(path))
+        for (int i = 0; i < 16; ++i) {
+            double low = i / 16.0, high = (i + 1) / 16.0;
+            const double from = value(curve.at(low)), to = value(curve.at(high));
+            // One that stays there all along crosses nothing.
+            if (from * to > 0 || from == to)
+                continue;
+            for (int k = 0; k < 40; ++k) {
+                const double middle = (low + high) / 2;
+                (value(curve.at(middle)) * from > 0 ? low : high) = middle;
+            }
+            all << curve.at((low + high) / 2);
+        }
+    return all;
+}
+
 QPointF pointAlong(const QPainterPath &path, double proportion) {
     const QList<Curve> curves = curvesOf(path);
     if (curves.isEmpty())
@@ -1555,6 +1768,37 @@ QPointF pointAlong(const QPainterPath &path, double proportion) {
         passed += curve.length;
     }
     return curves.last().points[3];
+}
+
+std::optional<QPointF> pointAcross(const QPainterPath &path, double x, QPointF near) {
+    std::optional<QPointF> best;
+    for (const QPointF &at : crossings(path, [x](QPointF point) { return point.x() - x; }))
+        if (!best || QLineF(at, near).length() < QLineF(*best, near).length())
+            best = at;
+    return best;
+}
+
+QList<QPointF> landmarks(const World &world, const Object &object) {
+    if (object.parts.isEmpty() || (object.kind != "Line" && object.kind != "plot"))
+        return {};
+    const QPainterPath &path = object.parts[0].path;
+    QList<QPointF> all{pointAlong(path, 0), pointAlong(path, 1)};
+    const Object axes = object.kind == "plot" ? world.objects.value(object.on) : Object();
+    if (!isGrid(axes.kind))
+        return all;
+    const QTransform back = axes.coordinates.inverted();
+    all << crossings(path, [&](QPointF point) { return back.map(point).y(); });
+    QList<QPointF> points;
+    for (const Curve &curve : curvesOf(path))
+        for (int i = 0; i < 16; ++i)
+            points << curve.at(i / 16.0);
+    for (int i = 1; i + 1 < points.size(); ++i) {
+        const QPointF a = points[i - 1], b = points[i], c = points[i + 1];
+        const double before = b.y() - a.y(), after = c.y() - b.y();
+        if (before * after < 0 || (before != 0 && after == 0))
+            all << b;
+    }
+    return all;
 }
 
 double nearestAlong(const QPainterPath &path, QPointF point) {
@@ -1738,7 +1982,8 @@ Scene Scene::read(const QString &source, const QString &wanted, int place) {
         step.duration = runner.duration(step);
         time += step.duration;
         runner.run(step, step.duration);
-        step.understood = !runner.unknown;
+        step.sound = !runner.unknown;
+        step.understood = step.sound && !runner.stale;
         scene.steps << step;
     }
     scene.duration = time;
@@ -1768,6 +2013,10 @@ const Step *Scene::definition(const QString &object, double time) const {
             last = &step;
     }
     return last;
+}
+
+int Scene::brokenSteps() const {
+    return int(std::count_if(steps.begin(), steps.end(), [](const Step &step) { return !step.sound; }));
 }
 
 int Scene::understoodSteps() const {

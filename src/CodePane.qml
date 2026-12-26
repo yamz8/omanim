@@ -24,6 +24,8 @@ Item {
     LayoutMirroring.childrenInherit: true
 
     Component.onCompleted: backend.attach(area.textDocument)
+    // It opens at the start of the lines, wherever one was typing in them.
+    onVisibleChanged: if (visible) Qt.callLater(() => { flick.contentX = 0 })
 
     FontMetrics { id: metrics; font: area.font }
 

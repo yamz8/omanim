@@ -507,6 +507,15 @@ QVariantMap Backend::properties() const {
         common["to"] = two->second;
     }
     common["attached"] = attachedTo(m_world, bound());
+    if (const auto tie = editor().tieOf(m_selection, m_time)) {
+        common["tie"] = tie->kind == Editor::Tie::Touch ? "touch" : tie->kind == Editor::Tie::Step ? "step" : "join";
+        common["tied"] = tie->name;
+        common["ties"] = tie->kind == Editor::Tie::Touch ? QStringList{tie->graph} : tie->to;
+    }
+    if (m_selection.size() == 2 && editor().canTurnInto(m_selection[0], m_selection[1], m_time)) {
+        common["turns"] = m_selection[0];
+        common["into"] = m_selection[1];
+    }
     if (m_selection.size() > 1) {
         common.insert({{"type", "several"}, {"count", m_selection.size()}});
         return common;
@@ -545,7 +554,7 @@ QVariantMap Backend::properties() const {
             } else if (node) {
                 value = m_source.mid(node->start, node->end - node->start);
                 if (node->kind == Py::Node::List)
-                    value = value.mid(1, value.size() - 2).trimmed();
+                    value = onPaper(value.mid(1, value.size() - 2).trimmed(), paperNames(m_source));
             }
             // A graph is as wide as its axes unless it says.
             if (!node && object.kind == "plot") {
@@ -578,6 +587,8 @@ QVariantMap Backend::properties() const {
         // An expression the user wrote is shown, and changed only in the code.
         fields << QVariantMap{{"key", key}, {"value", value}, {"text", text}, {"plain", plain}};
     }
+    if (const auto angle = editor().angle(name, m_time))
+        fields << QVariantMap{{"key", "angle"}, {"value", shown(*angle)}, {"text", false}, {"plain", true}};
     const QPointF at = object.center();
     QVariantMap map{{"type", "object"}, {"name", name}, {"kind", object.kind}, {"line", step->line}, {"fields", fields},
                     {"x", at.x()}, {"y", at.y()}, {"shown", m_world.shown.contains(name)},
@@ -753,6 +764,30 @@ void Backend::detach() {
         emit said(tr("%1 is on its own from here on").arg(name));
 }
 
+void Backend::tie() {
+    if (!editable())
+        return;
+    settle(m_selection);
+    const auto tie = editor().tieOf(m_selection, m_time);
+    if (!tie)
+        emit said(tr("Pick a line and a point on a graph, points on two graphs, or a line and two objects"));
+    else if (apply(editor().tie(*tie, m_time)))
+        emit said(tr("%1 goes where %2 goes from here on").arg(tie->name, tie->to.join(", ")));
+}
+
+void Backend::turnInto() {
+    if (!editable())
+        return;
+    settle(m_selection);
+    if (m_selection.size() != 2) {
+        emit said(tr("Pick two objects: the first turns into the second"));
+        return;
+    }
+    const QString other = m_selection[1];
+    if (apply(editor().turnInto(m_selection[0], other, m_time)))
+        select(other);
+}
+
 QString Backend::bound() const {
     if (m_selection.size() == 1 && m_world.updaters.contains(selected()))
         return selected();
@@ -827,6 +862,7 @@ void Backend::follow() {
 void Backend::beginDrag() {
     m_dragging = false;
     m_paths.clear();
+    m_landmarks.clear();
     m_along.clear();
     m_dragged.clear();
     m_still.clear();
@@ -848,7 +884,7 @@ void Backend::beginDrag() {
         for (const QString &name : std::as_const(m_world.shown)) {
             const Object object = m_world.objects.value(name);
             if (!m_dragged.contains(name) && isPath(object.kind) && !object.parts.isEmpty())
-                m_paths << qMakePair(name, object.parts[0].path);
+                m_paths << qMakePair(name, object.parts[0].path), m_landmarks.insert(name, landmarks(m_world, object));
         }
     for (const QString &name : std::as_const(m_world.shown)) {
         const Object object = m_world.objects.value(name);
@@ -885,6 +921,13 @@ void Backend::dragBy(QPointF delta, double reach) {
             m_along = name;
         }
     }
+    // Where it begins, crosses zero or turns back is where one stops.
+    closest = reach;
+    for (const QPointF &at : m_landmarks.value(m_along))
+        if (const double away = QLineF(at, box.center()).length(); away < closest) {
+            closest = away;
+            onto = at - box.center();
+        }
     // The nearest of the lines that an edge or the middle could rest on.
     auto snap = [&](bool across) {
         const double low = across ? box.left() : box.top(), high = across ? box.right() : box.bottom(), middle = (low + high) / 2;
@@ -973,6 +1016,7 @@ void Backend::endDrag() {
         apply(editor().bend(m_dragged.begin().key(), m_along, m_time), true);
     m_dragging = false;
     m_paths.clear();
+    m_landmarks.clear();
     m_along.clear();
     m_dragged.clear();
     m_still.clear();
@@ -1240,11 +1284,29 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         }
         const QPointF at = m_world.objects.value(name).center();
         beginDrag();
-        dragBy(key == "x" ? QPointF(number - at.x(), 0) : QPointF(0, number - at.y()), 0);
+        // On a graph it stays on it, at the height that is there.
+        std::optional<QPointF> on;
+        for (const auto &[path, line] : std::as_const(m_paths))
+            if (key == "x" && !on && m_world.objects.value(path).kind == "plot" && QLineF(pointAlong(line, nearestAlong(line, at)), at).length() < 0.02)
+                on = pointAcross(line, number, at);
+        if (on)
+            dragBy(*on - at, 1e-3);
+        else
+            dragBy(key == "x" ? QPointF(number - at.x(), 0) : QPointF(0, number - at.y()), 0);
         endDrag();
         return true;
     }
     QString code;
+    if (key == "angle") {
+        const double number = typed(QString(value).remove(QChar(0x00B0)));
+        if (!std::isfinite(number) || std::abs(number) > 3600) {
+            emit said(tr("%1 isn't an angle").arg(value));
+            return false;
+        }
+        settle(m_selection);
+        const auto now = editor().angle(name, m_time);
+        return now && (*now == number || apply(editor().withFollowers(editor().turn(name, number - *now, m_time, m_animating))));
+    }
     if (key == "function") {
         // As it is written on paper, too: x^2, 2 sin(x), pi.
         const Py::Node *old = constructorArgument(*chainRoot(m_scene.definition(name, m_time)->node), "function");
@@ -1278,7 +1340,11 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         return apply(editor().withFollowers(edit));
     }
     if (key == "x_range" || key == "y_range") {
-        code = '[' + value.trimmed() + ']';
+        // 2pi is as good as 2 * np.pi here, too.
+        QStringList parts = value.split(',');
+        for (QString &part : parts)
+            part = inPython(part.trimmed(), paperNames(m_source)).trimmed();
+        code = '[' + parts.join(", ") + ']';
         const Py::Node list = Py::expression(code, 0, int(code.size()));
         const Edit edit = editor().setArgument(name, key, code, m_time);
         if (list.kind != Py::Node::List || list.children.size() < 2 || list.children.size() > 3 || !takesFunction(edit)) {
