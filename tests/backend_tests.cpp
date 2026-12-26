@@ -306,6 +306,120 @@ private slots:
         QCOMPARE(image.pixelColor(960 + 135, 540), QColor("#FC6255"));
         QCOMPARE(image.pixelColor(960, 540), QColor(Qt::black));
     }
+
+    // A scene on disk, opened.
+    static void start(App &app, const QByteArray &body) {
+        QByteArray text = "from manim import *\n\n\nclass Demo(Scene):\n    def construct(self):\n";
+        for (const QByteArray &line : body.split('\n'))
+            text += "        " + line + '\n';
+        QVERIFY(write(app.dir.filePath("scene.py"), text));
+        app.backend.open(app.dir.filePath("scene.py"));
+    }
+
+    void staysAtTheEndOfAStepThatGrows() {
+        App app;
+        app.backend.addObject("Text", {0, 0});
+        QCOMPARE(app.backend.time(), 1.0);
+        // Fifteen letters take Manim's Write two seconds.
+        QVERIFY(app.backend.setProperty("text", "A long line of text"));
+        QCOMPARE(app.backend.time(), 2.0);
+        app.backend.setStepDuration(int(app.backend.timeline().first().toMap().value("step").toInt()), 5, false);
+        QCOMPARE(app.backend.time(), 5.0);
+    }
+
+    void placesByNumber() {
+        App app;
+        start(app, "a = Circle().move_to([1, 1, 0])\nself.add(a)\nself.wait()");
+        app.backend.select("a");
+        QVERIFY(app.backend.setProperty("x", "-2.5"));
+        QVERIFY(app.backend.source().contains("move_to([-2.5, 1, 0])"));
+        QVERIFY(!app.backend.setProperty("y", "up"));
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void nudgesAsOneChange() {
+        App app;
+        start(app, "a = Circle().move_to([0, 0, 0])\nself.add(a)\nself.wait()");
+        app.backend.select("a");
+        for (int i = 0; i < 5; ++i)
+            app.backend.nudge(0.1, 0);
+        QVERIFY(app.backend.source().contains("move_to([0.5, 0, 0])"));
+        app.backend.undo();
+        QVERIFY(app.backend.source().contains("move_to([0, 0, 0])"));
+        app.backend.nudge(1, 0);
+        QVERIFY(app.backend.source().contains("move_to([1, 0, 0])"));
+        app.backend.undo();
+        QVERIFY(!app.backend.canUndo());
+    }
+
+    void dragsADotAlongACurve() {
+        App app;
+        start(app, "ring = Circle(radius=2)\ndot = Dot().move_to([1, 1, 0])\nself.add(ring, dot)\nself.wait()");
+        app.backend.setTime(1);
+        app.backend.select("dot");
+        QVERIFY(!app.backend.properties().contains("rider"));
+        app.backend.beginDrag();
+        app.backend.dragBy({0.9, -0.95}, 0.2);
+        app.backend.endDrag();
+        const QPointF on = app.backend.world().objects.value("dot").center();
+        QVERIFY(qAbs(std::hypot(on.x(), on.y()) - 2) < 0.01);
+        QCOMPARE(app.backend.properties().value("path").toString(), QString("ring"));
+        app.backend.setAnimating(true);
+        app.backend.beginDrag();
+        app.backend.dragBy(QPointF(0.05, 1.9) - on, 0.2);
+        app.backend.dragBy(QPointF(0, 1.95) - on, 0.2);
+        app.backend.endDrag();
+        QVERIFY2(app.backend.source().contains("self.play(MoveAlongPath(dot, ring, rate_func=lambda t: "), qPrintable(app.backend.source()));
+        QVERIFY(app.backend.properties().value("correcting").toBool());
+        // One undo takes all of the drag back.
+        const QString rode = app.backend.source();
+        app.backend.undo();
+        QVERIFY(!app.backend.source().contains("self.play"));
+        app.backend.redo();
+        QCOMPARE(app.backend.source(), rode);
+        app.backend.setTime(app.backend.duration());
+        app.backend.startMove();
+        app.backend.nudge(1, 0);
+        app.backend.nudge(1, 0);
+        QCOMPARE(app.backend.source().count("self.play"), 2);
+        QVERIFY(app.said.isEmpty());
+    }
+
+    void joinsWhatIsAtThePlayhead() {
+        App app;
+        start(app, "a = Circle()\nb = Square()\nself.add(a, b)\nself.play(a.animate.shift(UP))\nself.play(b.animate.shift(UP), run_time=3)");
+        app.backend.setTime(4);
+        app.backend.select("b");
+        app.backend.joinPrevious();
+        QCOMPARE(app.backend.source().count("self.play"), 1);
+        QCOMPARE(app.backend.selected(), QString("b"));
+        QCOMPARE(app.backend.time(), app.backend.duration());
+    }
+
+    void findsRoomForWhatIsAdded() {
+        App app;
+        app.backend.addInSpace("Circle");
+        QVERIFY(app.backend.source().contains("move_to([0, 0, 0])"));
+        app.backend.addGraph();
+        for (int i = 0; i < 4; ++i)
+            app.backend.addInSpace("Text");
+        const World &world = app.backend.world();
+        for (int i = 1; i < world.shown.size(); ++i)
+            for (int j = 0; j < i; ++j) {
+                const Object a = world.objects.value(world.shown[i]), b = world.objects.value(world.shown[j]);
+                if (a.kind == "Text" && b.kind == "Text")
+                    QVERIFY(!a.bounds().intersects(b.bounds()));
+            }
+    }
+
+    void duplicatesAndPicksTheCopy() {
+        App app;
+        start(app, "a = Circle().move_to([1, 1, 0])\nself.add(a)\nself.wait()");
+        app.backend.select("a");
+        app.backend.duplicate();
+        QCOMPARE(app.backend.selection(), QStringList{"a2"});
+        QVERIFY(app.backend.source().contains("a2 = Circle().move_to([1.5, 0.5, 0])"));
+    }
 };
 
 QTEST_MAIN(BackendTests)

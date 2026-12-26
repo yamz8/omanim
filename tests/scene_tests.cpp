@@ -276,6 +276,119 @@ private slots:
         Equations::instance().outlines("frac(1");
         QTRY_VERIFY_WITH_TIMEOUT(!Equations::instance().error("frac(1").isEmpty(), 20000);
     }
+
+    // The numbers are Manim's own point_from_proportion().
+    void divides_data() {
+        QTest::addColumn<QString>("shape");
+        QTest::addColumn<QList<QPointF>>("at");
+        QTest::newRow("square") << "Square(side_length=2)" << QList<QPointF>{{1, 1}, {0.2, 1}, {-1, 0.6}, {-1, -1}, {1, -0.6}};
+        QTest::newRow("rectangle") << "Rectangle(width=4, height=2)" << QList<QPointF>{{2, 1}, {0.8, 1}, {-1.6, 1}, {-2, -1}, {1.6, -1}};
+        QTest::newRow("triangle") << "Triangle()" << QList<QPointF>{{0, 1}, {-0.26, 0.55}, {-0.779, -0.35}, {0, -0.5}, {0.52, 0.1}};
+        QTest::newRow("star") << "Star()" << QList<QPointF>{{0, 1}, {-0.225, 0.309}, {-0.363, -0.118}, {0, -0.382}, {0.951, 0.309}};
+        QTest::newRow("line") << "Line([-1, 0, 0], [1, 0, 0])" << QList<QPointF>{{-1, 0}, {-0.8, 0}, {-0.4, 0}, {0, 0}, {0.6, 0}};
+        QTest::newRow("ellipse") << "Ellipse(width=4, height=2)" << QList<QPointF>{{2, 0}, {1.412, 0.708}, {-0.518, 0.966}, {-2, 0}, {0.518, -0.966}};
+        QTest::newRow("turned circle") << "Circle().rotate(PI / 2)" << QList<QPointF>{{0, 1}, {-0.587, 0.81}, {-0.951, -0.309}, {0, -1}, {0.951, 0.309}};
+    }
+    void divides() {
+        QFETCH(QString, shape);
+        QFETCH(QList<QPointF>, at);
+        const QPainterPath path = Scene::read(scene("a = " + shape)).at(0).objects.value("a").parts[0].path;
+        const double proportions[] = {0, 0.1, 0.3, 0.5, 0.8};
+        for (int i = 0; i < 5; ++i) {
+            const QPointF here = pointAlong(path, proportions[i]);
+            QVERIFY2(near(here, at[i]), qPrintable(QString("%1: %2, %3").arg(proportions[i]).arg(here.x()).arg(here.y())));
+            QVERIFY(qAbs(nearestAlong(path, here) - proportions[i]) < 0.001 || proportions[i] == 0);
+        }
+    }
+
+    void ridesAlongAPath() {
+        const Scene s = Scene::read(scene("c = Circle(radius=2)\nd = Dot()\nself.add(c, d)\nself.play(MoveAlongPath(d, c), rate_func=linear)\n"
+                                          "self.play(MoveAlongPath(d, c, rate_func=lambda t: (0.9 + 0.2 * smooth(t)) % 1))\nself.play(d.animate.move_to(c.get_start()))"));
+        // A rate_func given to play() itself is one the canvas knows, too.
+        QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        const QPointF quarter = center(s, "d", 0.25);
+        QVERIFY(near(quarter, {0, 2}));
+        QVERIFY(near(center(s, "d", 0.9999), {2, 0}));
+        QVERIFY(near(center(s, "d", 1.25), {1.716, -1.0273}));
+        QVERIFY(near(center(s, "d", 1.5), {2, 0}));
+        QVERIFY(near(center(s, "d", 2), {1.6192, 1.174}));
+        QVERIFY(near(center(s, "d", 3), {2, 0}));
+        // Off the end of the path Manim stops, and through text there is none.
+        for (const char *ride : {"MoveAlongPath(d, c, rate_func=lambda t: 2 * t)", "MoveAlongPath(d, t)", "MoveAlongPath(d, c, rate_func=lambda t: other(t))"})
+            QVERIFY2(!Scene::read(scene(QString("c = Circle()\nd = Dot()\nt = Text('a')\nself.play(%1)").arg(ride))).steps.last().understood, ride);
+    }
+
+    void followsAPath() {
+        const QString body = "axes = Axes()\ngraph = axes.plot(lambda x: np.sin(x))\nring = Circle(radius=2)\ndot = Dot().move_to([%1, 0])\nself.add(axes, graph, ring, dot)\nself.wait()";
+        const auto after = [&](const QString &at, const QString &path) {
+            const QString text = scene(body.arg(at));
+            const Scene before = Scene::read(text);
+            const Edit edit = Editor(text, before).follow("dot", path, 1);
+            const Scene s = Scene::read(edit.applied(text));
+            return edit.error + (s.understoodSteps() == s.steps.size() ? "" : "lost ") + edit.applied(text).section("self.wait()", 1).simplified();
+        };
+        QCOMPARE(after("5, 3", "ring"), QString("self.play(dot.animate.move_to(ring.get_start())) self.play(MoveAlongPath(dot, ring), run_time=2)"));
+        QCOMPARE(after("2, 0", "ring"), QString("self.play(MoveAlongPath(dot, ring), run_time=2)"));
+        QCOMPARE(after("0, 2", "ring"), QString("self.play(MoveAlongPath(dot, ring, rate_func=lambda t: (0.25 + smooth(t)) % 1), run_time=2)"));
+        QCOMPARE(after("0, 0", "graph"), QString("self.play(MoveAlongPath(dot, graph, rate_func=lambda t: 0.5 + 0.5 * smooth(t)), run_time=2)"));
+        QVERIFY(!after("0, 0", "axes").contains("play"));
+        QVERIFY(!after("0, 0", "dot").contains("play"));
+    }
+
+    void bendsAMoveAlongItsPath() {
+        const QString text = scene("ring = Circle(radius=2)\ndot = Dot().move_to([2, 0, 0])\nself.add(ring, dot)\nself.play(dot.animate.move_to([0, -2, 0]))");
+        const Scene before = Scene::read(text);
+        const QString bent = Editor(text, before).bend("dot", "ring", 1).applied(text);
+        QVERIFY2(bent.contains("self.play(MoveAlongPath(dot, ring, rate_func=lambda t: (1 - 0.25 * smooth(t)) % 1))") || bent.contains("lambda t: (0 - 0.25 * smooth(t)) % 1"), qPrintable(bent));
+        const Scene after = Scene::read(bent);
+        QVERIFY(near(center(after, "dot", 0.5), {std::sqrt(2), -std::sqrt(2)}));
+        // Dragged again it is corrected: straight, until it is back on the ring.
+        const Editor again(bent, after);
+        QVERIFY(again.place("dot", {3, 3}, 1, true).applied(bent).contains("self.play(dot.animate.move_to([3, 3, 0]))"));
+        QVERIFY(again.place("dot", {0, 2}, 1, false).applied(bent).contains("0.25 * smooth"));
+        QVERIFY(!again.place("dot", {3, 3}, 1, false).error.isEmpty());
+        // Unless a move of its own was asked for.
+        const QString more = Editor(bent, after, true).place("dot", {3, 3}, 1, true).applied(bent);
+        QCOMPARE(more.count("self.play"), 2);
+    }
+
+    void obeysTheEasingOfPlay() {
+        const Scene s = Scene::read(scene("a = Circle()\nself.play(a.animate.move_to([4, 0, 0]), rate_func=linear)\nself.play(a.animate.move_to([0, 0, 0]), lag_ratio=0.5)"));
+        QVERIFY(near(center(s, "a", 0.25), {1, 0}));
+        QVERIFY(!s.steps.last().understood);
+    }
+
+    void neverRidesOffTheEnd() {
+        // 0.1234 + 0.8766 and its like must not come to more than 1 in Python.
+        const QString text = scene("line = Line([-7, 0, 0], [7, 0, 0])\nself.add(line)\nself.wait()");
+        for (int i = 1; i < 140; ++i) {
+            const QString with = QString(text).replace("self.wait()", QString("dot = Dot().move_to([%1, 0, 0])\n        self.add(dot)\n        self.wait()").arg(-7 + i / 10.0));
+            const Edit edit = Editor(with, Scene::read(with)).follow("dot", "line", 1);
+            QVERIFY2(edit.error.isEmpty(), qPrintable(edit.error));
+            const QStringList sum = edit.applied(with).section("lambda t: ", 1).section(" * smooth", 0, 0).split(" + ");
+            QVERIFY2(sum.size() == 2 && sum[0].toDouble() + sum[1].toDouble() <= 1, qPrintable(edit.applied(with)));
+        }
+    }
+
+    void duplicatesAsTheyAre() {
+        const QString text = scene("circle = Circle(radius=1)\nself.add(circle)\nself.play(circle.animate.move_to([3, 0, 0]).scale(2).set_color(RED))\n"
+                                   "line = Line(start=[0, 0, 0], end=[1, 0, 0])\naxes = Axes()\ngraph = axes.plot(lambda x: x)\nself.add(line, axes, graph)");
+        QStringList made;
+        const Scene before = Scene::read(text);
+        const QString twice = Editor(text, before).duplicate({"circle", "line", "axes", "graph"}, 1, &made).applied(text);
+        QCOMPARE(made, (QStringList{"circle2", "line2", "axes2", "graph2"}));
+        QVERIFY2(twice.contains("circle2 = Circle(radius=1).scale(2).set_color(RED).move_to([3.5, -0.5, 0])"), qPrintable(twice));
+        QVERIFY(twice.contains("line2 = Line(start=[0.5, -0.5, 0], end=[1.5, -0.5, 0])\n"));
+        QVERIFY(twice.contains("graph2 = axes2.plot(lambda x: x)\n"));
+        const Scene after = Scene::read(twice);
+        QCOMPARE(after.understoodSteps(), int(after.steps.size()));
+        QCOMPARE(after.at(9).objects.value("circle2").bounds().width(), 4.0);
+    }
+
+    void givesEachGraphItsOwnColor() {
+        const QString text = scene("axes = Axes()\ng = axes.plot(lambda x: x, color=BLUE)\nself.add(axes, g)\nself.wait()");
+        QVERIFY(Editor(text, Scene::read(text)).addGraph("axes", 1).applied(text).contains("color=YELLOW"));
+    }
 };
 
 QTEST_MAIN(SceneTests)

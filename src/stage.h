@@ -25,8 +25,9 @@ public:
 
     Q_INVOKABLE QPointF toScene(QPointF point) const;
     Q_INVOKABLE QPointF toItem(QPointF point) const;
-    // The topmost object here, or nothing.
-    Q_INVOKABLE QString objectAt(QPointF point) const;
+    // The topmost object here, or nothing. With `picked`, one that is picked
+    // comes before the lines and empty outlines over it.
+    Q_INVOKABLE QString objectAt(QPointF point, bool picked = false) const;
 
     void paint(QPainter *painter) override;
 

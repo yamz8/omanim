@@ -114,7 +114,7 @@ private:
     }
     Node product() {
         Node left = unary();
-        for (QChar c = peek(); !m_failed && (c == '*' || c == '/') && !ahead("**") && !ahead("//"); c = peek()) {
+        for (QChar c = peek(); !m_failed && (c == '*' || c == '/' || c == '%') && !ahead("**") && !ahead("//"); c = peek()) {
             ++i;
             left = binary(left, c, unary());
         }

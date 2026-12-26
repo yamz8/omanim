@@ -99,7 +99,13 @@ public:
     Q_INVOKABLE void jump(int direction);
 
     Q_INVOKABLE void addObject(const QString &kind, QPointF at);
+    // The same in the clearest place there is, for when the mouse points at none.
+    Q_INVOKABLE void addInSpace(const QString &kind);
     Q_INVOKABLE void addWait();
+    Q_INVOKABLE void duplicate();
+    // Moves the picked object along the other picked one, or along the path it
+    // stands on.
+    Q_INVOKABLE void follow();
     // On the axes picked, or the last ones on screen, or new ones.
     Q_INVOKABLE void addGraph();
     Q_INVOKABLE void toggle(const QString &name);
@@ -114,7 +120,10 @@ public:
     Q_INVOKABLE void dragCorner(double across, double up);
     Q_INVOKABLE void dragLineEnd(bool end, QPointF to, double reach);
     Q_INVOKABLE void endDrag();
+    // One after another they are one change to undo.
     Q_INVOKABLE void nudge(double x, double y);
+    // The next animated change is a move of its own.
+    Q_INVOKABLE void startMove();
     // left, center, right, top, middle or bottom.
     Q_INVOKABLE void align(const QString &where);
     // Equal gaps between the picked, across or up.
@@ -176,10 +185,18 @@ private:
     QStringList carriers(const QStringList &names, bool moving);
     QStringList graphsOn(const QString &axes) const;
     bool scale(double across, double up, bool follows);
+    // Which picked object could move, and along which path.
+    std::optional<QPair<QString, QString>> rider() const;
+    // The step picked, or else the animation at the playhead.
+    int stepHere() const;
+    // Whether an animated change would correct a move that ends here.
+    bool correcting() const;
+    // Where a time in `before` is now: the end of a step stays its end.
+    double sameMoment(const Scene &before, double time) const;
     void moveTo(const QList<QPair<QString, QPointF>> &places, bool follows);
     bool takesFunction(const Edit &edit) const;
     void setGuides(const QVariantList &guides);
-    Editor editor() const { return Editor(m_source, m_scene); }
+    Editor editor() const { return Editor(m_source, m_scene, m_anew); }
     void renderTo(const QString &output, const QString &format, const QString &quality);
 
     FilePicker *m_picker;
@@ -210,7 +227,15 @@ private:
     // Where everything was when the drag began.
     QHash<QString, QRectF> m_dragged;
     QHash<QString, QRectF> m_still;
+    // The paths what is dragged could rest on, and the one it does.
+    QList<QPair<QString, QPainterPath>> m_paths;
+    QString m_along;
     bool m_dragging = false;
+    bool m_anew = false;
+    // The text's revision after the last nudge, and what it moved.
+    int m_nudged = -1;
+    QStringList m_nudgedNames;
+    double m_nudgedAt = 0;
     int m_selectedStep = -1;
 
     enum class Saving { Nothing, Scene, Film };

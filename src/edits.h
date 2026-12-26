@@ -25,7 +25,9 @@ struct Edit {
 
 class Editor {
 public:
-    Editor(const QString &source, const Scene &scene) : s(source), m_scene(scene) {}
+    // With `anew`, an animated change starts a move of its own even where one
+    // ends, rather than correcting that one.
+    Editor(const QString &source, const Scene &scene, bool anew = false) : s(source), m_scene(scene), m_anew(anew) {}
 
     static QString starter();
     static QString number(double value);
@@ -44,6 +46,13 @@ public:
     Edit turn(const QString &name, double degrees, double time, bool animated) const;
     Edit paint(const QString &name, const QString &color, double time, bool animated) const;
 
+    // Moves it along another object's outline, on from where it is on it. When
+    // it isn't there yet, it goes to the start first.
+    Edit follow(const QString &name, const QString &path, double time) const;
+    // The straight move that ends at `time`, along this path instead, or no
+    // change when it doesn't both begin and end on it.
+    Edit bend(const QString &name, const QString &path, double time) const;
+
     // The changes of several objects as one: their animations play together.
     Edit together(const QList<Edit> &edits, double time) const;
 
@@ -54,6 +63,9 @@ public:
     // A constructor's argument, as Python source.
     Edit setArgument(const QString &name, const QString &key, const QString &value) const;
     Edit bringIn(const QString &name, double time) const;
+    // Copies of these as they are at `time`, a little aside. `made` gets the
+    // copies' names.
+    Edit duplicate(const QStringList &names, double time, QStringList *made) const;
     Edit removeObjects(const QStringList &names) const;
 
     Edit setDuration(int step, double seconds) const;
@@ -73,6 +85,11 @@ private:
     int insertionStep(const QString &name, double time) const;
     Edit insertAfter(int step, const QStringList &lines) const;
     Edit animated(const QString &name, const QString &method, const QString &value, double time) const;
+    // Whether this is the step an animated change at `time` corrects.
+    bool correctable(const Step &step, double time) const;
+    // The last MoveAlongPath that places it, unless something did after it.
+    const Animation *ride(const QString &name, double time, const Step **step = nullptr) const;
+    QString freeName(const QString &base, const QStringList &taken = {}) const;
     static Edit refuse(const QString &why);
     // The edit, unless it leaves something using what isn't there yet.
     Edit checked(const Edit &edit, const QString &why) const;
@@ -85,4 +102,5 @@ private:
 
     const QString &s;
     const Scene &m_scene;
+    const bool m_anew;
 };

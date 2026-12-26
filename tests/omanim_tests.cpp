@@ -497,6 +497,49 @@ private slots:
         backend.undo();
         QCOMPARE(backend.source(), sized);
 
+        // A dot is dragged by its middle, not sized by a corner, though its
+        // corners are close by.
+        const QString plain = backend.source();
+        auto drag = [&](QPoint from, QPoint by) {
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            for (int i = 1; i <= 4; ++i)
+                QTest::mouseMove(window, from + by * i / 4);
+            QTest::mouseRelease(window, Qt::LeftButton, {}, from + by);
+        };
+        auto center = [&](const QString &name) { return backend.world().objects.value(name).center(); };
+        backend.addObject("Dot", {-5, 3});
+        QCOMPARE(backend.selected(), QString("dot"));
+        drag(at(-5, 3), {60, 40});
+        QVERIFY(center("dot").x() > -4.5);
+        QVERIFY(backend.world().objects.value("dot").bounds().width() < 0.21);
+        QCOMPARE(corner->isVisible(), true);
+
+        // What is picked can be dragged from under a line that crosses it.
+        backend.addObject("Square", {4, -2});
+        backend.addObject("Line", {4, -2});
+        backend.select("square");
+        drag(at(4, -2), {-50, 0});
+        QVERIFY(center("square").x() < 3.7);
+        QCOMPARE(center("line"), QPointF(4, -2));
+        // A click there picks the line, which is on top.
+        QTest::mouseClick(window, Qt::LeftButton, {}, at(4, -2));
+        QCOMPARE(backend.selected(), QString("line"));
+        // Shift takes the arrows further.
+        QTest::keyClick(window, Qt::Key_Up, Qt::ShiftModifier);
+        QCOMPARE(center("line"), QPointF(4, -1));
+
+        // In half a screen the panel goes under the canvas, which keeps its size.
+        const double wideFrame = stage->frame().width();
+        window->resize(580, 700);
+        QTRY_VERIFY(window->property("stacked").toBool());
+        QTRY_VERIFY(stage->frame().width() > 500);
+        window->resize(1200, 780);
+        QTRY_COMPARE(stage->frame().width(), wideFrame);
+        while (backend.source() != plain && backend.canUndo())
+            backend.undo();
+        QCOMPARE(backend.source(), plain);
+        backend.setTime(backend.duration());
+
         // A band round everything picks it all, and Shift takes one out.
         QTest::mousePress(window, Qt::LeftButton, {}, at(-6.9, -3.9));
         QTest::mouseMove(window, at(0, 0));

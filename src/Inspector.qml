@@ -8,6 +8,8 @@ Item {
     id: inspector
     readonly property var what: backend.properties
     readonly property string type: what.type || ""
+    // Under the canvas there is room for two of everything.
+    readonly property bool wide: width > 440
     readonly property bool step: type === "play" || type === "wait" || type === "code"
     signal done()
     signal showLine(int line)
@@ -44,6 +46,12 @@ Item {
         contentHeight: column.implicitHeight
         clip: true
         boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar {
+            parent: inspector
+            height: inspector.height
+            anchors.right: parent.right
+            policy: column.implicitHeight > inspector.height - 32 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+        }
 
         ColumnLayout {
             id: column
@@ -80,19 +88,46 @@ Item {
                     elide: Text.ElideRight
                 }
             }
-            Repeater {
-                id: fields
-                model: inspector.type === "object" ? inspector.what.fields : []
-                delegate: Field {
-                    required property var modelData
-                    objectName: "field-" + modelData.key
+            GridLayout {
+                visible: inspector.type === "object"
+                Layout.fillWidth: true
+                columns: inspector.wide ? 2 : 1
+                columnSpacing: 28
+                rowSpacing: 10
+                Repeater {
+                    id: fields
+                    model: inspector.type === "object" ? inspector.what.fields : []
+                    delegate: Field {
+                        required property var modelData
+                        objectName: "field-" + modelData.key
+                        Layout.fillWidth: true
+                        Layout.columnSpan: modelData.text && inspector.wide ? 2 : 1
+                        spoken: inspector.names[modelData.key] || inspector.kinds[inspector.what.kind] || ""
+                        label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
+                        value: modelData.value
+                        wide: modelData.text
+                        editable: modelData.plain
+                        commit: text => backend.setProperty(modelData.key, text)
+                        onDone: inspector.done()
+                    }
+                }
+                // Where its middle is, in the frame's units.
+                RowLayout {
                     Layout.fillWidth: true
-                    label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
-                    value: modelData.value
-                    wide: modelData.text
-                    editable: modelData.plain
-                    commit: text => backend.setProperty(modelData.key, text)
-                    onDone: inspector.done()
+                    spacing: 16
+                    Repeater {
+                        model: ["x", "y"]
+                        delegate: Field {
+                            required property string modelData
+                            objectName: "field-" + modelData
+                            Layout.fillWidth: true
+                            room: 72
+                            label: modelData.toUpperCase()
+                            value: inspector.type === "object" ? Number(inspector.what[modelData].toFixed(2)).toString() : ""
+                            commit: text => backend.setProperty(modelData, text)
+                            onDone: inspector.done()
+                        }
+                    }
                 }
             }
             Label {
@@ -136,7 +171,7 @@ Item {
             GridLayout {
                 visible: inspector.type === "object" || inspector.type === "several"
                 Layout.topMargin: 6
-                columns: 6
+                columns: inspector.wide ? 12 : 6
                 rowSpacing: 8
                 columnSpacing: 8
                 Repeater {
@@ -151,9 +186,30 @@ Item {
                         color: modelData[1]
                         border.width: current ? 3 : 1
                         border.color: current ? theme.accent : Qt.alpha(theme.foreground, 0.25)
+                        Accessible.role: Accessible.Button
+                        Accessible.name: modelData[0]
+                        Accessible.onPressAction: backend.paint(modelData[0])
                         MouseArea { anchors.fill: parent; onClicked: backend.paint(modelData[0]) }
                     }
                 }
+            }
+            // Movement.
+            ActionButton {
+                objectName: "follow"
+                visible: (inspector.what.rider || "") !== ""
+                Layout.fillWidth: true
+                text: qsTr("Move %1 along %2").arg(inspector.what.rider || "").arg(inspector.what.path || "")
+                hint: "F"
+                onClicked: backend.follow()
+            }
+            ActionButton {
+                objectName: "anew"
+                visible: (inspector.what.correcting || inspector.what.anew) === true
+                Layout.fillWidth: true
+                checked: inspector.what.anew === true
+                text: checked ? qsTr("Now move it") : qsTr("Start another move")
+                hint: qsTr("Until then, dragging corrects the move that ends here (N)")
+                onClicked: backend.startMove()
             }
             ActionButton {
                 visible: inspector.type === "object" && !inspector.what.shown
@@ -206,7 +262,7 @@ Item {
                         color: theme.secondary
                     }
                     ComboBox {
-                        visible: animation.modelData.kind !== "animate"
+                        visible: animation.modelData.kind !== "animate" && !animation.modelData.along
                         Layout.fillWidth: true
                         implicitHeight: 40
                         focusPolicy: Qt.NoFocus
@@ -217,8 +273,8 @@ Item {
                         onActivated: at => backend.setStepAnimation(backend.selectedStep, animation.index, model[at])
                     }
                     Label {
-                        visible: animation.modelData.kind === "animate"
-                        text: animation.modelData.what
+                        visible: animation.modelData.kind === "animate" || animation.modelData.along !== ""
+                        text: animation.modelData.what + (animation.modelData.along ? " " + animation.modelData.along : "")
                         font.family: "monospace"
                         font.pixelSize: theme.textSize + 1
                     }
@@ -230,25 +286,42 @@ Item {
                 ActionButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Earlier"); hint: "["; onClicked: backend.moveStep(-1) }
                 ActionButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Later"); hint: "]"; onClicked: backend.moveStep(1) }
             }
-            ActionButton {
-                visible: inspector.type === "play"
-                Layout.fillWidth: true
-                text: qsTr("Play with the one before")
-                hint: "J"
-                onClicked: backend.joinPrevious()
-            }
-            ActionButton {
-                visible: inspector.type !== "" && inspector.type !== "several"
-                Layout.fillWidth: true
-                text: qsTr("Show in code")
-                onClicked: inspector.showLine(inspector.what.line)
-            }
-            ActionButton {
+            GridLayout {
                 visible: inspector.type !== ""
                 Layout.fillWidth: true
-                text: qsTr("Delete")
-                hint: "Delete"
-                onClicked: backend.removeSelected()
+                columns: inspector.wide ? 3 : 1
+                rowSpacing: 10
+                columnSpacing: 10
+                ActionButton {
+                    visible: inspector.type === "play"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: qsTr("Play with the one before")
+                    hint: "J"
+                    onClicked: backend.joinPrevious()
+                }
+                ActionButton {
+                    visible: inspector.type === "object" || inspector.type === "several"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: qsTr("Duplicate")
+                    hint: "Ctrl+D"
+                    onClicked: backend.duplicate()
+                }
+                ActionButton {
+                    visible: inspector.type !== "several"
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: qsTr("Show in code")
+                    onClicked: inspector.showLine(inspector.what.line)
+                }
+                ActionButton {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 1
+                    text: qsTr("Delete")
+                    hint: "Delete"
+                    onClicked: backend.removeSelected()
+                }
             }
         }
     }

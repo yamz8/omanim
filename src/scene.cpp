@@ -7,6 +7,7 @@
 #include <QTextLayout>
 #include <QTransform>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 #include "colors.h"
@@ -37,6 +38,58 @@ QPainterPath polygon(const QList<QPointF> &points) {
     path.addPolygon(QPolygonF(points));
     path.closeSubpath();
     return path;
+}
+
+// A circle or an ellipse of Manim's eight curves. How it is divided shows when
+// something moves along it.
+QPainterPath ring(QPointF center, double across, double up) {
+    constexpr int curves = 8;
+    constexpr double step = 2 * pi / curves;
+    auto at = [&](double angle) { return center + QPointF(across * std::cos(angle), up * std::sin(angle)); };
+    auto along = [&](double angle) { return step / 3 * QPointF(-across * std::sin(angle), up * std::cos(angle)); };
+    QPainterPath path(at(0));
+    for (int i = 0; i < curves; ++i) {
+        const double from = i * step, to = (i + 1) % curves * step;
+        path.cubicTo(at(from) + along(from), at(to) - along(to), at(to));
+    }
+    return path;
+}
+
+struct Curve {
+    QPointF points[4];
+    double length = 0;
+
+    QPointF at(double t) const {
+        const double u = 1 - t;
+        return points[0] * (u * u * u) + points[1] * (3 * u * u * t) + points[2] * (3 * u * t * t) + points[3] * (t * t * t);
+    }
+};
+
+// Its curves, each as long as Manim measures it: by ten points on it.
+QList<Curve> curvesOf(const QPainterPath &path) {
+    QList<Curve> curves;
+    QPointF last;
+    for (int i = 0; i < path.elementCount(); ++i) {
+        const QPainterPath::Element element = path.elementAt(i);
+        Curve curve;
+        curve.points[0] = last;
+        if (element.isCurveTo() && i + 2 < path.elementCount()) {
+            curve.points[1] = element;
+            curve.points[2] = path.elementAt(++i);
+            curve.points[3] = path.elementAt(++i);
+        } else {
+            curve.points[3] = element;
+            curve.points[1] = last + (QPointF(element) - last) / 3;
+            curve.points[2] = last + (QPointF(element) - last) * 2 / 3;
+        }
+        last = curve.points[3];
+        if (element.isMoveTo())
+            continue;
+        for (int k = 1; k < 10; ++k)
+            curve.length += QLineF(curve.at((k - 1) / 9.0), curve.at(k / 9.0)).length();
+        curves << curve;
+    }
+    return curves;
 }
 
 // The first part of a path, by length, over all its outlines in turn.
@@ -225,6 +278,9 @@ public:
                 value = *a * *b;
             else if (node->text == "/")
                 value = *a / *b;
+            else if (node->text == "%")
+                // Python's takes the sign of what it divides by.
+                value = *a - *b * std::floor(*a / *b);
             else
                 value = std::pow(*a, *b);
             return std::isfinite(value) ? std::optional(value) : std::nullopt;
@@ -252,9 +308,11 @@ public:
         const Node &callee = call.children[0];
         const bool library = callee.kind == Node::Attribute && callee.children[0].kind == Node::Name
             && (callee.children[0].text == "np" || callee.children[0].text == "math");
-        if (call.children.size() != 2 || !(library || (callee.kind == Node::Name && callee.text == "abs")))
+        if (call.children.size() != 2 || !(library || callee.kind == Node::Name))
             return {};
         using Function = double (*)(double);
+        // Python's own, and Manim's easings, which a rate_func is made of.
+        static const QHash<QString, Function> bare{{"abs", std::fabs}, {"smooth", smooth}, {"there_and_back", thereAndBack}};
         static const QHash<QString, Function> functions{
             {"sin", std::sin},       {"cos", std::cos},       {"tan", std::tan},       {"arcsin", std::asin}, {"asin", std::asin},
             {"arccos", std::acos},   {"acos", std::acos},     {"arctan", std::atan},   {"atan", std::atan},   {"sinh", std::sinh},
@@ -262,9 +320,10 @@ public:
             {"log10", std::log10},   {"sqrt", std::sqrt},     {"abs", std::fabs},      {"fabs", std::fabs},   {"floor", std::floor},
             {"ceil", std::ceil},
         };
-        const auto found = functions.constFind(callee.text);
+        const auto &known = library ? functions : bare;
+        const auto found = known.constFind(callee.text);
         const auto argument = number(&call.children[1]);
-        if (found == functions.constEnd()) {
+        if (found == known.constEnd()) {
             m_strange = true;
             return {};
         }
@@ -345,6 +404,13 @@ public:
             };
             if (const auto it = sides.constFind(method.text); it != sides.constEnd())
                 return side(box, *it);
+            // An arrow's end is its tip's, so only its start is a path's.
+            if (isPath(object->kind) && !object->parts.isEmpty() && !object->parts[0].path.isEmpty()) {
+                if (method.text == "get_start")
+                    return QPointF(object->parts[0].path.elementAt(0));
+                if (method.text == "get_end" && object->kind != "Arrow")
+                    return object->parts[0].path.currentPosition();
+            }
             if (method.text == "get_corner" && given.size() == 1)
                 if (const auto direction = point(given[0]))
                     return side(box, *direction);
@@ -578,9 +644,9 @@ public:
         Part part;
         if (kind == "Circle" || kind == "Dot") {
             const double radius = numberOr(argument("radius"), kind == "Dot" ? 0.08 : 1);
-            part.path.addEllipse(pointOr(argument("point"), {}), radius, radius);
+            part.path = ring(pointOr(argument("point"), {}), radius, radius);
         } else if (kind == "Ellipse") {
-            part.path.addEllipse(QPointF(), numberOr(argument("width"), 2) / 2, numberOr(argument("height"), 1) / 2);
+            part.path = ring({}, numberOr(argument("width"), 2) / 2, numberOr(argument("height"), 1) / 2);
         } else if (kind == "Square" || kind == "Rectangle") {
             const double length = numberOr(argument("side_length"), 2);
             const double width = kind == "Square" ? length : numberOr(argument("width"), 4);
@@ -844,7 +910,8 @@ public:
     }
 
     // Plays one animation as it is `elapsed` seconds in.
-    void animate(const Animation &animation, double elapsed, double length) {
+    // Easing given to play() goes before the animation's own, as in Manim.
+    void animate(const Animation &animation, double elapsed, double length, const Node *whole = nullptr) {
         const auto found = w.objects.find(animation.target);
         if (found == w.objects.end()) {
             unknown = true;
@@ -854,17 +921,23 @@ public:
         const bool done = raw >= 1;
         double t = smooth(raw);
         const Node *easing = animation.node.argument("rate_func");
-        QString rate = easing ? easing->text : QString();
         if (animation.kind == "animate")
             for (const Node *call : chainCalls(animation.node))
                 if (const Node *set = call->argument("rate_func"); set && call->children[0].text == "animate")
-                    rate = set->text;
-        if (rate == "linear")
+                    easing = set;
+        if (whole)
+            easing = whole;
+        const QString rate = easing ? easing->text : QString();
+        const bool lambda = easing && easing->kind == Node::Lambda;
+        // Write goes evenly unless it is told how, and then this can't show it.
+        static const QSet<QString> even{"Write", "Unwrite", "AddTextLetterByLetter", "ShowIncreasingSubsets"};
+        unknown |= even.contains(animation.kind) && !rate.isEmpty() && rate != "linear";
+        if (!lambda && rate == "linear")
             t = raw;
-        else if (rate == "there_and_back")
+        else if (!lambda && rate == "there_and_back")
             t = thereAndBack(raw);
         else
-            unknown |= !rate.isEmpty() && rate != "smooth";
+            unknown |= !rate.isEmpty() && (lambda ? animation.kind != "MoveAlongPath" : rate != "smooth");
 
         Object &object = *found;
         const QString &kind = animation.kind;
@@ -951,6 +1024,26 @@ public:
             } else {
                 object.parts = mixObjects(object.parts, other->parts, t);
             }
+        } else if (kind == "MoveAlongPath") {
+            const Node *given = animation.node.positional().value(1);
+            const Object *path = objectAt(given ? given : animation.node.argument("path"));
+            w.show(animation.target);
+            if (!path || !isPath(path->kind) || path->parts.isEmpty() || path->parts[0].path.isEmpty()) {
+                unknown = true;
+                return;
+            }
+            // Its own easing may start and stop anywhere along the way.
+            double along = t;
+            if (lambda) {
+                const auto value = valueAt(*easing, raw);
+                // Manim stops with an error off either end.
+                if (!value || *value < 0 || *value > 1 || !valueAt(*easing, 0) || !valueAt(*easing, 1)) {
+                    unknown = true;
+                    return;
+                }
+                along = *value;
+            }
+            object.moveTo(pointAlong(path->parts[0].path, along));
         } else {
             // Manim knows it and this doesn't: the object at least shows.
             unknown = true;
@@ -1028,8 +1121,11 @@ public:
             break;
         case Step::Play: {
             const Node *whole = step.node.argument("run_time");
+            static const QSet<QString> known{"run_time", "rate_func", "subcaption", "subcaption_duration", "subcaption_offset"};
+            for (int i = 1; i < step.node.children.size(); ++i)
+                unknown |= !step.node.children[i].keyword.isEmpty() && !known.contains(step.node.children[i].keyword);
             for (const Animation &animation : step.animations)
-                animate(animation, elapsed, whole ? step.duration : length(animation));
+                animate(animation, elapsed, whole ? step.duration : length(animation), step.node.argument("rate_func"));
             break;
         }
         case Step::Background: {
@@ -1210,6 +1306,63 @@ bool isKnownKind(const QString &kind) {
 }
 
 bool isGrid(const QString &kind) { return kind == "Axes" || kind == "NumberPlane"; }
+
+bool isLoop(const QString &kind) {
+    static const QSet<QString> kinds{"Circle", "Ellipse", "Square", "Rectangle", "Triangle", "Star"};
+    return kinds.contains(kind);
+}
+
+bool isPath(const QString &kind) { return isLoop(kind) || kind == "Line" || kind == "Arrow" || kind == "plot"; }
+
+QPointF pointAlong(const QPainterPath &path, double proportion) {
+    const QList<Curve> curves = curvesOf(path);
+    if (curves.isEmpty())
+        return path.currentPosition();
+    if (proportion >= 1)
+        return curves.last().points[3];
+    double total = 0, passed = 0;
+    for (const Curve &curve : curves)
+        total += curve.length;
+    const double target = proportion * total;
+    for (const Curve &curve : curves) {
+        if (passed + curve.length >= target)
+            return curve.at(curve.length > 0 ? (target - passed) / curve.length : 0);
+        passed += curve.length;
+    }
+    return curves.last().points[3];
+}
+
+double nearestAlong(const QPainterPath &path, QPointF point) {
+    const QList<Curve> curves = curvesOf(path);
+    double total = 0, passed = 0, best = 0;
+    double nearest = std::numeric_limits<double>::infinity();
+    for (const Curve &curve : curves) {
+        constexpr int samples = 8;
+        auto away = [&](double t) { return QLineF(curve.at(t), point).length(); };
+        int close = 0;
+        for (int i = 1; i <= samples; ++i)
+            if (away(double(i) / samples) < away(double(close) / samples))
+                close = i;
+        if (away(double(close) / samples) - curve.length > nearest) {
+            passed += curve.length;
+            total += curve.length;
+            continue;
+        }
+        double low = std::max(0, close - 1) / double(samples), high = std::min(samples, close + 1) / double(samples);
+        for (int i = 0; i < 40; ++i) {
+            const double a = low + (high - low) / 3, b = high - (high - low) / 3;
+            (away(a) < away(b) ? high : low) = away(a) < away(b) ? b : a;
+        }
+        const double t = (low + high) / 2;
+        if (away(t) < nearest) {
+            nearest = away(t);
+            best = passed + t * curve.length;
+        }
+        passed += curve.length;
+        total += curve.length;
+    }
+    return total > 0 ? std::clamp(best / total, 0.0, 1.0) : 0;
+}
 
 std::optional<QPointF> stretchOf(const Node &function, const Object &axes) {
     World world;

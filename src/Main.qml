@@ -8,7 +8,7 @@ ApplicationWindow {
     id: win
     width: 1200
     height: 780
-    minimumWidth: 760
+    minimumWidth: 480
     minimumHeight: 520
     visible: true
     title: (backend.dirty ? "• " : "") + backend.fileName + " — Omanim"
@@ -22,6 +22,14 @@ ApplicationWindow {
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     property bool showCode: false
     property bool showFilm: false
+
+    // The panel stands beside the canvas, or under it where that leaves the
+    // canvas a good deal larger, as in half of a screen.
+    readonly property real panelWidth: showCode ? Math.max(360, Math.min(620, width * 0.4)) : 268
+    readonly property real panelHeight: showCode ? 220 : 190
+    readonly property real roomAcross: width - 56
+    readonly property real roomDown: height - 52 - 132
+    readonly property bool stacked: Math.min(roomAcross, (roomDown - panelHeight) * 16 / 9) > 1.15 * Math.min(roomAcross - panelWidth, roomDown * 16 / 9)
 
     // Single keys belong to a text field while it has the keyboard, and to a
     // dialog while one is open.
@@ -53,10 +61,13 @@ ApplicationWindow {
                 Qt.callLater(inspector.editText)
             return
         }
-        // Under the mouse when it is over the canvas, else in the middle.
-        const inside = pointer.hovered
-        const at = inside ? stage.toScene(pointer.point.position) : Qt.point(0, 0)
-        backend.addObject(kind, Qt.point(Math.max(-7, Math.min(7, at.x)), Math.max(-3.9, Math.min(3.9, at.y))))
+        // Under the mouse when it is over the canvas, else where there is room.
+        if (pointer.hovered) {
+            const at = stage.toScene(pointer.point.position)
+            backend.addObject(kind, Qt.point(Math.max(-7, Math.min(7, at.x)), Math.max(-3.9, Math.min(3.9, at.y))))
+        } else {
+            backend.addInSpace(kind)
+        }
         if ((kind === "Text" || kind === "MathTypst") && !showCode)
             Qt.callLater(inspector.editText)
     }
@@ -176,6 +187,14 @@ ApplicationWindow {
     Shortcut { sequence: "Right"; enabled: win.keys; onActivated: backend.selected ? backend.nudge(0.1, 0) : backend.jump(1) }
     Shortcut { sequence: "Up"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, 0.1) }
     Shortcut { sequence: "Down"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, -0.1) }
+    // A whole unit at a time.
+    Shortcut { sequence: "Shift+Left"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(-1, 0) }
+    Shortcut { sequence: "Shift+Right"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(1, 0) }
+    Shortcut { sequence: "Shift+Up"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, 1) }
+    Shortcut { sequence: "Shift+Down"; enabled: win.keys && backend.selected !== ""; onActivated: backend.nudge(0, -1) }
+    Shortcut { sequence: "F"; enabled: win.keys; onActivated: backend.follow() }
+    Shortcut { sequence: "N"; enabled: win.keys; onActivated: backend.startMove() }
+    Shortcut { sequence: "Ctrl+D"; enabled: win.keys; onActivated: backend.duplicate() }
     Shortcut {
         sequence: "Escape"
         enabled: win.keys
@@ -247,13 +266,19 @@ ApplicationWindow {
                 ActionButton { text: qsTr("Export"); hint: "Ctrl+Shift+E"; strong: true; enabled: !backend.manim.running; onClicked: win.wantsExport() }
             }
 
-            RowLayout {
+            GridLayout {
+                id: middle
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 0
+                columnSpacing: 0
+                rowSpacing: 0
 
                 // The shapes.
                 Item {
+                    id: shelf
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.rowSpan: win.stacked ? 2 : 1
                     Layout.preferredWidth: 56
                     Layout.fillHeight: true
                     Column {
@@ -267,12 +292,13 @@ ApplicationWindow {
                                 required property var modelData
                                 objectName: "tool-" + modelData.kind
                                 width: 40
-                                implicitHeight: Math.min(36, (stageBox.height - 4 - 4 * win.tools.length) / win.tools.length)
+                                implicitHeight: Math.min(36, (shelf.height - 4 - 4 * win.tools.length) / win.tools.length)
                                 height: implicitHeight
                                 leftPadding: 0
                                 rightPadding: 0
                                 text: modelData.sign
                                 hint: modelData.name + " (" + modelData.key + ")"
+                                Accessible.name: modelData.name
                                 onClicked: win.add(modelData.kind)
                             }
                         }
@@ -282,8 +308,11 @@ ApplicationWindow {
                 // The canvas.
                 Item {
                     id: stageBox
+                    Layout.row: 0
+                    Layout.column: 1
                     Layout.fillWidth: true
-                    Layout.fillHeight: true
+                    Layout.fillHeight: !win.stacked
+                    Layout.preferredHeight: win.stacked ? Math.min(win.roomAcross * 9 / 16, win.roomDown - win.panelHeight) : -1
 
                     Stage {
                         id: stage
@@ -305,7 +334,9 @@ ApplicationWindow {
                                 stage.forceActiveFocus()
                                 moved = false
                                 pressedAt = now = Qt.point(mouse.x, mouse.y)
-                                held = stage.objectAt(pressedAt)
+                                // A drag takes what is picked, even from under
+                                // a line that crosses it.
+                                held = stage.objectAt(pressedAt, !(mouse.modifiers & Qt.ShiftModifier))
                                 if (mouse.modifiers & Qt.ShiftModifier)
                                     backend.toggle(held)
                                 // One of several keeps them all, to drag together.
@@ -328,9 +359,9 @@ ApplicationWindow {
                             }
                             onReleased: mouse => {
                                 backend.endDrag()
-                                // A plain click on one of several picks it alone.
+                                // A plain click picks the one on top, alone.
                                 if (!moved && held !== "" && !(mouse.modifiers & Qt.ShiftModifier))
-                                    backend.selected = held
+                                    backend.selected = stage.objectAt(pressedAt)
                                 held = ""
                             }
                             onCanceled: { backend.endDrag(); held = "" }
@@ -372,16 +403,19 @@ ApplicationWindow {
                             readonly property var boxes: stage.boxes
                             readonly property var one: boxes.length === 1 && backend.selection.length === 1 ? backend.properties : ({})
                             readonly property var ends: one.ends || []
+                            // How far from its middle a box's handles are. They
+                            // leave something small room to be dragged itself.
+                            function hold(size) { return Math.max(size / 2 + 6, 22) }
 
                             Repeater {
                                 model: marks.boxes
                                 delegate: Rectangle {
                                     required property var modelData
                                     visible: marks.ends.length === 0
-                                    x: modelData.x - 6
-                                    y: modelData.y - 6
-                                    width: modelData.width + 12
-                                    height: modelData.height + 12
+                                    width: marks.boxes.length === 1 ? 2 * marks.hold(modelData.width) : modelData.width + 12
+                                    height: marks.boxes.length === 1 ? 2 * marks.hold(modelData.height) : modelData.height + 12
+                                    x: modelData.x + modelData.width / 2 - width / 2
+                                    y: modelData.y + modelData.height / 2 - height / 2
                                     color: "transparent"
                                     border.width: 2
                                     border.color: theme.accent
@@ -397,12 +431,16 @@ ApplicationWindow {
                                     readonly property rect box: marks.boxes.length === 1 ? marks.boxes[0] : Qt.rect(0, 0, 0, 0)
                                     objectName: "corner" + modelData[0] + modelData[1]
                                     visible: marks.one.kind !== undefined && marks.ends.length === 0 && marks.one.kind !== "Line" && marks.one.kind !== "Arrow"
-                                    at: Qt.point(box.x + box.width / 2 + modelData[0] * (box.width / 2 + 6), box.y + box.height / 2 + modelData[1] * (box.height / 2 + 6))
+                                    at: Qt.point(box.x + box.width / 2 + modelData[0] * marks.hold(box.width), box.y + box.height / 2 + modelData[1] * marks.hold(box.height))
                                     shape: modelData[0] === modelData[1] ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+                                    // As it was when the drag began: it grows by
+                                    // as much as the hand has moved since.
+                                    property rect first
+                                    onHeld: first = box
                                     onMoved: (point, modifiers) => {
-                                        const bound = (size, half) => Math.max(0.2, Math.min(5, Math.max(4, size - 6) / Math.max(1, half)))
-                                        const across = bound(Math.abs(point.x - box.x - box.width / 2), box.width / 2)
-                                        const up = bound(Math.abs(point.y - box.y - box.height / 2), box.height / 2)
+                                        const bound = (size, before, now) => Math.max(0.2, Math.min(5, Math.max(1, before / 2 + size - marks.hold(before)) / Math.max(0.5, now / 2)))
+                                        const across = bound(Math.abs(point.x - box.x - box.width / 2), first.width, box.width)
+                                        const up = bound(Math.abs(point.y - box.y - box.height / 2), first.height, box.height)
                                         if (marks.one.free && !(modifiers & Qt.ShiftModifier))
                                             backend.dragCorner(across, up)
                                         else
@@ -488,7 +526,10 @@ ApplicationWindow {
 
                 // The right side: what is selected, or the code.
                 Rectangle {
-                    Layout.preferredWidth: win.showCode ? Math.max(360, Math.min(620, win.width * 0.4)) : 268
+                    Layout.row: win.stacked ? 1 : 0
+                    Layout.column: win.stacked ? 1 : 2
+                    Layout.preferredWidth: win.stacked ? win.roomAcross : win.panelWidth
+                    Layout.fillWidth: win.stacked
                     Layout.fillHeight: true
                     color: theme.colors.lighter_background || theme.background
 
@@ -556,6 +597,7 @@ ApplicationWindow {
         property point at
         property int shape: Qt.ArrowCursor
         property bool round: false
+        signal held()
         signal moved(point point, int modifiers)
         x: at.x - width / 2
         y: at.y - height / 2
@@ -570,7 +612,7 @@ ApplicationWindow {
             anchors.margins: -5
             cursorShape: handle.shape
             preventStealing: true
-            onPressed: { stage.forceActiveFocus(); backend.beginDrag() }
+            onPressed: { stage.forceActiveFocus(); backend.beginDrag(); handle.held() }
             onPositionChanged: mouse => handle.moved(mapToItem(stage, mouse.x, mouse.y), mouse.modifiers)
             onReleased: backend.endDrag()
             onCanceled: backend.endDrag()
@@ -582,6 +624,8 @@ ApplicationWindow {
         default property alias content: inside.data
         property string heading: ""
         anchors.centerIn: Overlay.overlay
+        // What a sheet has room for in a narrow window.
+        readonly property real room: win.width - 80
         modal: true
         focus: true
         padding: 24
@@ -609,7 +653,7 @@ ApplicationWindow {
         }
     }
     component Words: Label {
-        Layout.preferredWidth: 420
+        Layout.preferredWidth: Math.min(420, win.width - 80)
         Layout.fillWidth: true
         wrapMode: Text.Wrap
         font.pixelSize: theme.textSize + 1
@@ -668,7 +712,7 @@ ApplicationWindow {
                 delegate: ActionButton {
                     required property var modelData
                     Layout.fillWidth: true
-                    Layout.preferredWidth: 220
+                    Layout.preferredWidth: Math.min(220, exporter.room / 2)
                     text: modelData.name
                     checked: exporter.format === modelData.format
                     onClicked: exporter.format = modelData.format
@@ -725,10 +769,10 @@ ApplicationWindow {
         id: failure
         objectName: "failure"
         heading: qsTr("Manim couldn't finish")
-        Words { Layout.preferredWidth: 600; text: backend.manim.error; font.family: "monospace" }
+        Words { Layout.preferredWidth: Math.min(600, failure.room); text: backend.manim.error; font.family: "monospace" }
         ScrollView {
             visible: backend.manim.log !== ""
-            Layout.preferredWidth: 600
+            Layout.preferredWidth: Math.min(600, failure.room)
             Layout.preferredHeight: 220
             clip: true
             TextArea {
@@ -747,34 +791,45 @@ ApplicationWindow {
         id: help
         objectName: "help"
         heading: qsTr("Shortcuts")
-        GridLayout {
-            columns: 4
-            columnSpacing: 20
-            rowSpacing: 7
-            Repeater {
-                model: [
-                    "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
-                    "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
-                    "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
-                    "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
-                    "← → ↑ ↓", qsTr("Move the object"), "[ ]", qsTr("Move the step"),
-                    "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
-                    ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
-                    "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
-                    "Return", qsTr("Edit the text"), "Ctrl+N Ctrl+O", qsTr("New or open"),
-                    "Delete", qsTr("Delete"), "Ctrl+S", qsTr("Save"),
-                    "C, Ctrl+E", qsTr("Show or hide the code"), "Ctrl+Z", qsTr("Undo"),
-                    "Escape", qsTr("Leave the code, or stop"), "Ctrl+Shift+Z", qsTr("Redo"),
-                    "?, F1", qsTr("Show or hide the shortcuts"), "Q, Ctrl+Q", qsTr("Quit")
-                ]
-                delegate: Label {
-                    required property string modelData
-                    required property int index
-                    text: modelData
-                    font.pixelSize: theme.textSize + 1
-                    font.bold: index % 2 === 0
-                    color: index % 2 === 0 ? theme.accent : theme.foreground
-                    horizontalAlignment: Text.AlignLeft
+        Flickable {
+            implicitWidth: keysGrid.implicitWidth
+            implicitHeight: Math.min(keysGrid.implicitHeight, win.height - 130)
+            contentHeight: keysGrid.implicitHeight
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: keysGrid.implicitHeight > win.height - 130 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
+            GridLayout {
+                id: keysGrid
+                columns: win.width < 760 ? 2 : 4
+                columnSpacing: 20
+                rowSpacing: 7
+                Repeater {
+                    model: [
+                        "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
+                        "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
+                        "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
+                        "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
+                        "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
+                        "F", qsTr("Move along a curve"), "N", qsTr("Start another move"),
+                        "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
+                        ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
+                        "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
+                        "Return", qsTr("Edit the text"), "Ctrl+N Ctrl+O", qsTr("New or open"),
+                        "Ctrl+D", qsTr("Duplicate"), "Ctrl+S", qsTr("Save"),
+                        "Delete", qsTr("Delete"), "Ctrl+Shift+S", qsTr("Save as"),
+                        "C, Ctrl+E", qsTr("Show or hide the code"), "Ctrl+Z", qsTr("Undo"),
+                        "Escape", qsTr("Leave the code, or stop"), "Ctrl+Shift+Z", qsTr("Redo"),
+                        "?, F1", qsTr("Show or hide the shortcuts"), "Q, Ctrl+Q", qsTr("Quit")
+                    ]
+                    delegate: Label {
+                        required property string modelData
+                        required property int index
+                        text: modelData
+                        font.pixelSize: theme.textSize + 1
+                        font.bold: index % 2 === 0
+                        color: index % 2 === 0 ? theme.accent : theme.foreground
+                        horizontalAlignment: Text.AlignLeft
+                    }
                 }
             }
         }

@@ -40,6 +40,32 @@ std::optional<double> degrees(const Node *node) {
     return {};
 }
 
+// How far from a path still counts as on it: positions are written rounded.
+constexpr double onPath = 0.02;
+
+QString fine(double value) { return QString::number(value, 'f', 4).remove(QRegularExpression("\\.?0+$")); }
+
+// The animation that takes `name` from one proportion of a path to another.
+QString along(const QString &name, const QString &path, bool loop, double from, double to) {
+    from = std::round(from * 10000) / 10000;
+    double way = std::round((to - from) * 10000) / 10000;
+    const QString start = "MoveAlongPath(" + name + ", " + path;
+    if (from == 0 && way == 1)
+        return start + ')';
+    // Manim stops with an error at 1.0000000000000002.
+    while (!loop && from + way > 1)
+        way -= 0.0001;
+    while (!loop && from + way < 0)
+        way += 0.0001;
+    const QString size = fine(std::abs(way)), by = size == "1" ? "smooth(t)" : size + " * smooth(t)";
+    const QString sum = from == 0 && way > 0 ? by : fine(from) + (way < 0 ? " - " : " + ") + by;
+    return start + ", rate_func=lambda t: " + (loop ? '(' + sum + ") % 1" : sum) + ')';
+}
+
+double distance(QPointF a, QPointF b) { return std::hypot(a.x() - b.x(), a.y() - b.y()); }
+
+QString entrance(const QString &kind) { return kind == "Text" || kind == "MathTypst" ? "Write" : kind == "Dot" ? "FadeIn" : "Create"; }
+
 } // namespace
 
 QString Edit::applied(const QString &source) const {
@@ -65,6 +91,46 @@ Edit Editor::refuse(const QString &why) {
     Edit edit;
     edit.error = why;
     return edit;
+}
+
+bool Editor::correctable(const Step &step, double time) const {
+    return !m_anew && step.kind == Step::Play && std::abs(step.finish() - time) <= instant;
+}
+
+const Animation *Editor::ride(const QString &name, double time, const Step **where) const {
+    const Animation *found = nullptr;
+    for (const Step &step : m_scene.steps) {
+        if (step.begin > time + instant || (step.timed() && step.begin > time - instant))
+            break;
+        const auto moved = [](const Node &chain) {
+            const auto calls = chainCalls(chain);
+            return std::any_of(calls.begin(), calls.end(), [](const Node *call) { return places(call->children[0].text); });
+        };
+        if (step.name == name && (step.kind == Step::Define || (step.kind == Step::Change && moved(step.node))))
+            found = nullptr;
+        if (step.kind != Step::Play)
+            continue;
+        for (const Animation &animation : step.animations) {
+            if (animation.target != name)
+                continue;
+            if (animation.kind == "MoveAlongPath") {
+                found = &animation;
+                if (where)
+                    *where = &step;
+            } else if (animation.kind == "animate" && moved(animation.node)) {
+                found = nullptr;
+            }
+        }
+    }
+    return found;
+}
+
+QString Editor::freeName(const QString &base, const QStringList &taken) const {
+    QString name = base;
+    // Free in the whole file, so it never hides one of the user's own names.
+    for (int i = 2; taken.contains(name) || mentions(0, int(s.size()), name); ++i)
+        name = base + QString::number(i);
+    return name;
 }
 
 Edit Editor::checked(const Edit &edit, const QString &why) const {
@@ -153,10 +219,7 @@ Edit Editor::addObject(const QString &kind, QPointF at, double time) const {
         base = "plane";
     if (kind == "MathTypst")
         base = "equation";
-    QString name = base;
-    // Free in the whole file, so it never hides one of the user's own names.
-    for (int i = 2; mentions(0, int(s.size()), name); ++i)
-        name = base + QString::number(i);
+    const QString name = freeName(base);
 
     static const QHash<QString, QString> made{
         {"Axes", "x_range=[-5, 5, 1], y_range=[-3, 3, 1], x_length=10, y_length=6"},
@@ -177,18 +240,21 @@ Edit Editor::addObject(const QString &kind, QPointF at, double time) const {
         line += made.value(kind) + ')';
     else
         line += made.value(kind) + ").move_to(" + pointText(at) + ')';
-    const QString how = kind == "Text" || kind == "MathTypst" ? "Write" : kind == "Dot" ? "FadeIn" : "Create";
-    Edit edit = insertAfter(insertionStep({}, time), {line, "self.play(" + how + '(' + name + "))"});
+    Edit edit = insertAfter(insertionStep({}, time), {line, "self.play(" + entrance(kind) + '(' + name + "))"});
     edit.name = name;
     return edit;
 }
 
 Edit Editor::addGraph(const QString &axes, double time) const {
-    QString name = "graph";
-    for (int i = 2; mentions(0, int(s.size()), name); ++i)
-        name = "graph" + QString::number(i);
+    const QString name = freeName("graph");
+    // A color no other graph has yet.
+    QStringList colors{"BLUE", "YELLOW", "GREEN", "RED", "PURPLE", "ORANGE", "TEAL", "PINK"};
+    for (const Step &step : m_scene.steps)
+        if (const Node *root = step.kind == Step::Define ? chainRoot(step.node) : nullptr; root && isPlot(*root))
+            if (const Node *color = root->argument("color"); color && colors.size() > 1)
+                colors.removeAll(color->text);
     const auto lines = [&](const QString &on) {
-        return QStringList{name + " = " + on + ".plot(lambda x: np.sin(x), color=BLUE)", "self.play(Create(" + name + "))"};
+        return QStringList{name + " = " + on + ".plot(lambda x: np.sin(x), color=" + colors.first() + ')', "self.play(Create(" + name + "))"};
     };
     Edit edit;
     if (axes.isEmpty()) {
@@ -216,7 +282,7 @@ Edit Editor::animated(const QString &name, const QString &method, const QString 
     // The animation that ends at the playhead is the one being made: a second
     // drag corrects it rather than adding another.
     for (const Site &site : sites(name, time)) {
-        if (site.step->kind != Step::Play || std::abs(site.step->finish() - time) > instant)
+        if (!correctable(*site.step, time))
             continue;
         Edit edit;
         const Node *call = lastCall(site.chain, method);
@@ -252,7 +318,7 @@ Edit Editor::together(const QList<Edit> &edits, double time) const {
     // Some already move in the step that ends here: the others join it.
     if (!all.pieces.isEmpty())
         for (const Step &step : m_scene.steps)
-            if (step.kind == Step::Play && std::abs(step.finish() - time) <= instant && !step.node.positional().isEmpty()) {
+            if (correctable(step, time) && !step.node.positional().isEmpty()) {
                 all.pieces << Edit::Piece{step.node.positional().last()->end, 0, ", " + fresh.join(", ")};
                 return all;
             }
@@ -267,7 +333,7 @@ Edit Editor::together(const QList<Edit> &edits, double time) const {
 std::optional<QPair<QPointF, QPointF>> Editor::lineEnds(const QString &name, double time) const {
     const QList<Site> all = sites(name, time);
     const Node *root = all.isEmpty() ? nullptr : chainRoot(*all[0].chain);
-    if (!root || (root->children[0].text != "Line" && root->children[0].text != "Arrow"))
+    if (!root || (root->children[0].text != "Line" && root->children[0].text != "Arrow") || ride(name, time))
         return {};
     static const QStringList harmless{"set_color", "set_stroke", "set_fill", "set_opacity", "animate"};
     for (const Site &site : all)
@@ -293,9 +359,90 @@ std::optional<QPair<QPointF, QPointF>> Editor::lineEnds(const QString &name, dou
 
 Edit Editor::setLineEnd(const QString &name, bool end, QPointF to) const { return setArgument(name, end ? "end" : "start", pointText(to)); }
 
+Edit Editor::follow(const QString &name, const QString &path, double time) const {
+    const World world = m_scene.at(time);
+    const Object mover = world.objects.value(name), way = world.objects.value(path);
+    if (name == path || mover.parts.isEmpty() || way.parts.isEmpty() || !isPath(way.kind) || isGrid(mover.kind) || mover.kind == "plot")
+        return refuse(Texts::tr("%1 can't move along %2").arg(name, path));
+    const QPainterPath &line = way.parts[0].path;
+    const bool loop = isLoop(way.kind);
+    double from = nearestAlong(line, mover.center());
+    QStringList lines;
+    if (distance(pointAlong(line, from), mover.center()) > onPath) {
+        lines << "self.play(" + name + ".animate.move_to(" + path + ".get_start()))";
+        from = 0;
+    }
+    // All the way round a loop, and to the far end of a line it stands in the
+    // middle of. From its end, back.
+    if (loop ? from > 0.9999 : from < 0.001)
+        from = 0;
+    const double to = loop ? from + 1 : from > 0.999 ? 0 : 1;
+    lines << "self.play(" + along(name, path, loop, from > 0.999 ? 1 : from, to) + ", run_time=2)";
+    return checked(insertAfter(std::max(insertionStep(name, time), insertionStep(path, time)), lines), Texts::tr("%1 can't move along %2").arg(name, path));
+}
+
+Edit Editor::bend(const QString &name, const QString &path, double time) const {
+    for (const Step &step : m_scene.steps) {
+        if (step.kind != Step::Play || std::abs(step.finish() - time) > instant)
+            continue;
+        for (const Animation &animation : step.animations) {
+            if (animation.target != name || animation.kind != "animate")
+                continue;
+            const auto calls = chainCalls(animation.node);
+            if (calls.size() != 1 || calls[0]->children[0].text != "move_to")
+                return {};
+            const World before = m_scene.at(step.begin), after = m_scene.at(time);
+            const Object way = after.objects.value(path);
+            // Along a straight line it goes already.
+            if (!isPath(way.kind) || way.kind == "Line" || way.kind == "Arrow" || way.parts.isEmpty() || !before.objects.contains(path))
+                return {};
+            const QPainterPath &line = way.parts[0].path;
+            const QPointF a = before.objects.value(name).center(), b = after.objects.value(name).center();
+            const double from = nearestAlong(line, a);
+            double to = nearestAlong(line, b);
+            if (distance(pointAlong(line, from), a) > onPath || distance(pointAlong(line, to), b) > onPath || distance(a, b) < onPath)
+                return {};
+            const bool loop = isLoop(way.kind);
+            // The short way round.
+            if (loop)
+                to += to - from > 0.5 ? -1 : from - to > 0.5 ? 1 : 0;
+            Edit edit;
+            edit.pieces = {{animation.node.start, animation.node.end - animation.node.start, along(name, path, loop, from, to)}};
+            return checked(edit, {});
+        }
+    }
+    return {};
+}
+
 Edit Editor::place(const QString &name, QPointF to, double time, bool animate) const {
-    if (animate)
+    const Step *riding = nullptr;
+    const Animation *ridden = ride(name, time, &riding);
+    if (animate) {
+        // A ride that ends here is what is being corrected. It is straight
+        // until it is dropped on the path again.
+        if (ridden && correctable(*riding, time)) {
+            Edit edit;
+            edit.pieces = {{ridden->node.start, ridden->node.end - ridden->node.start, name + ".animate.move_to(" + pointText(to) + ')'}};
+            return edit;
+        }
         return animated(name, "move_to", pointText(to), time);
+    }
+    // Where a ride left it is a place on the path.
+    if (ridden) {
+        const Node *path = ridden->node.positional().value(1);
+        const Object way = path ? m_scene.at(time).objects.value(path->text) : Object();
+        if (!isPath(way.kind) || way.parts.isEmpty())
+            return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+        const QPainterPath &line = way.parts[0].path;
+        const bool loop = isLoop(way.kind);
+        const double end = nearestAlong(line, to);
+        if (distance(pointAlong(line, end), to) > onPath)
+            return refuse(Texts::tr("%1 moves along %2 here. Turn on Animate to take it further.").arg(name, path->text));
+        const double from = nearestAlong(line, m_scene.at(riding->begin).objects.value(name).center());
+        Edit edit;
+        edit.pieces = {{ridden->node.start, ridden->node.end - ridden->node.start, along(name, path->text, loop, from, loop && end <= from ? end + 1 : end)}};
+        return edit;
+    }
     const QList<Site> all = sites(name, time);
     if (all.isEmpty() || !chainRoot(*all[0].chain))
         return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
@@ -336,7 +483,7 @@ Edit Editor::resize(const QString &name, double across, double up, double time, 
     if (animate) {
         double whole = factor;
         for (const Site &site : all)
-            if (site.step->kind == Step::Play && std::abs(site.step->finish() - time) <= instant)
+            if (correctable(*site.step, time))
                 if (const Node *call = lastCall(site.chain, "scale"); call && call->positional().size() == 1 && call->positional()[0]->kind == Node::Number)
                     whole *= call->positional()[0]->number;
         return animated(name, "scale", number(whole), time);
@@ -381,7 +528,7 @@ Edit Editor::turn(const QString &name, double by, double time, bool animate) con
     if (animate) {
         site = nullptr;
         for (const Site &each : all)
-            if (each.step->kind == Step::Play && std::abs(each.step->finish() - time) <= instant)
+            if (correctable(*each.step, time))
                 site = &each;
     }
     const Node *call = site ? lastCall(site->chain, "rotate") : nullptr;
@@ -481,6 +628,53 @@ Edit Editor::removeObjects(const QStringList &names) const {
     return edit;
 }
 
+Edit Editor::duplicate(const QStringList &names, double time, QStringList *made) const {
+    const World world = m_scene.at(time);
+    QHash<QString, QString> copies;
+    QStringList lines, entrances;
+    int after = insertionStep({}, time);
+    for (const QString &name : names) {
+        const QList<Site> all = sites(name, time);
+        const Node *root = all.isEmpty() ? nullptr : chainRoot(*all[0].chain);
+        const Object object = world.objects.value(name);
+        if (!root || object.parts.isEmpty())
+            return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+        QString base = name;
+        while (base.size() > 1 && base.back().isDigit())
+            base.chop(1);
+        const QString copy = freeName(base, copies.values());
+        // A graph copied along with its axes belongs to the new ones.
+        const Node &callee = root->children[0];
+        QString line = s.mid(root->start, root->end - root->start);
+        if (isPlot(*root))
+            line = copies.value(callee.children[0].text, callee.children[0].text) + s.mid(callee.children[0].end, root->end - callee.children[0].end);
+        // A line is where its ends are, and keeps them to be dragged by.
+        const auto ends = lineEnds(name, time);
+        if (ends) {
+            const Node *a = constructorArgument(*root, "start"), *b = constructorArgument(*root, "end");
+            const QPointF aside(0.5, -0.5);
+            Edit moved;
+            moved.pieces = {{a->start - root->start, a->end - a->start, pointText(ends->first + aside)},
+                            {b->start - root->start, b->end - b->start, pointText(ends->second + aside)}};
+            line = moved.applied(line);
+        }
+        // Whatever changed it since, but where to: that is the last thing said.
+        for (const Site &site : all)
+            for (const Node *call : chainCalls(*site.chain))
+                if (!places(call->children[0].text) && call->children[0].text != "animate")
+                    line += s.mid(call->children[0].children[0].end, call->end - call->children[0].children[0].end);
+        if (!isPlot(*root) && !ends)
+            line += ".move_to(" + pointText(object.center() + QPointF(0.5, -0.5)) + ')';
+        copies.insert(name, copy);
+        *made << copy;
+        lines << copy + " = " + line;
+        entrances << entrance(object.kind) + '(' + copy + ')';
+        after = std::max(after, insertionStep(name, time));
+    }
+    lines << "self.play(" + entrances.join(", ") + ')';
+    return checked(insertAfter(after, lines), Texts::tr("%1 is made by code the canvas can't change").arg(names.join(", ")));
+}
+
 Edit Editor::setDuration(int index, double seconds) const {
     const Step &step = m_scene.steps[index];
     const QString value = number(std::max(0.1, seconds));
@@ -499,7 +693,7 @@ Edit Editor::setDuration(int index, double seconds) const {
 
 Edit Editor::setAnimation(int index, int which, const QString &kind) const {
     const Animation &animation = m_scene.steps[index].animations[which];
-    if (animation.kind == "animate" || animation.kind.isEmpty())
+    if (animation.kind == "animate" || animation.kind == "MoveAlongPath" || animation.kind.isEmpty())
         return refuse(Texts::tr("This one is a change to %1, not an effect to swap").arg(animation.target));
     const Node &callee = animation.node.children[0];
     Edit edit;

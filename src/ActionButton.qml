@@ -8,6 +8,7 @@ AbstractButton {
     property string hint: ""
 
     focusPolicy: Qt.NoFocus
+    Accessible.name: text
     hoverEnabled: true
     leftPadding: 12
     rightPadding: 12

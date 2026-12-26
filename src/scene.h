@@ -109,6 +109,13 @@ QStringList positionalNames(const QString &kind);
 bool isKnownKind(const QString &kind);
 bool isPlot(const Py::Node &node);
 bool isGrid(const QString &kind);
+// What another object can move along: an outline, a line or a graph.
+bool isPath(const QString &kind);
+// Whether it ends where it begins.
+bool isLoop(const QString &kind);
+// Manim's point_from_proportion(), and the proportion nearest to a point.
+QPointF pointAlong(const QPainterPath &path, double proportion);
+double nearestAlong(const QPainterPath &path, QPointF point);
 // The longest stretch of these axes, or what of it isn't far off them, where a
 // function has values. Manim draws nothing of a graph that has none somewhere.
 std::optional<QPointF> stretchOf(const Py::Node &function, const Object &axes);

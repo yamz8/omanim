@@ -37,7 +37,10 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         // With the text half-typed, the scene on screen is an older one.
         if (!m_problem.message.isEmpty())
             return;
-        m_scene = Scene::read(m_source, m_wantedScene);
+        // An equation of many letters takes longer to write.
+        const Scene before = std::exchange(m_scene, Scene::read(m_source, m_wantedScene));
+        m_time = sameMoment(before, m_time);
+        emit sceneChanged();
         refreshWorld();
         emit selectionChanged();
     });
@@ -122,15 +125,27 @@ void Backend::read() {
     if (m_problem.message.isEmpty() && scene.bodyStart < 0)
         m_problem = {tr("There is no Manim scene in this file"), 0};
     // Half-typed code keeps the last picture rather than blanking it.
-    if (m_problem.message.isEmpty() || m_problem.line == 0)
-        m_scene = scene;
+    if (m_problem.message.isEmpty() || m_problem.line == 0) {
+        const Scene before = std::exchange(m_scene, scene);
+        if (m_problem.message.isEmpty())
+            m_time = sameMoment(before, m_time);
+    }
     if (m_selectedStep >= m_scene.steps.size())
         m_selectedStep = -1;
     m_selection.removeIf([this](const QString &name) { return !m_scene.definition(name); });
     m_time = std::min(m_time, m_scene.duration);
+    m_anew = false;
     emit sceneChanged();
     refreshWorld();
     emit selectionChanged();
+}
+
+double Backend::sameMoment(const Scene &before, double time) const {
+    if (before.steps.size() == m_scene.steps.size() && before.name == m_scene.name && time > 0)
+        for (int i = int(before.steps.size()) - 1; i >= 0; --i)
+            if (before.steps[i].timed() && std::abs(before.steps[i].finish() - time) < 1e-6)
+                return m_scene.steps[i].finish();
+    return std::min(time, m_scene.duration);
 }
 
 void Backend::refreshWorld() {
@@ -167,7 +182,7 @@ QVariantList Backend::timeline() const {
                         methods << call->children[0].text;
                 what = methods.join(", ");
             }
-            animations << QVariantMap{{"kind", animation.kind}, {"what", what}, {"target", animation.target}};
+            animations << QVariantMap{{"kind", animation.kind}, {"what", what}, {"target", animation.target}, {"along", animation.kind == "MoveAlongPath" && animation.node.positional().size() > 1 ? animation.node.positional()[1]->text : QString()}};
         }
         list << QVariantMap{{"step", i},
                             {"type", step.kind == Step::Play ? "play" : step.kind == Step::Wait ? "wait" : "code"},
@@ -185,6 +200,7 @@ void Backend::setTime(double time) {
     if (time == m_time)
         return;
     m_time = time;
+    m_anew = false;
     refreshWorld();
     if (!m_playing)
         emit selectionChanged();
@@ -222,6 +238,7 @@ void Backend::setAnimating(bool animating) {
     if (animating == m_animating)
         return;
     m_animating = animating;
+    m_anew = false;
     emit animatingChanged();
     emit selectionChanged();
 }
@@ -293,8 +310,15 @@ QVariantMap Backend::properties() const {
                 map["animations"] = each.toMap().value("animations");
         return map;
     }
-    if (m_selection.size() > 1)
-        return {{"type", "several"}, {"count", m_selection.size()}};
+    QVariantMap common{{"correcting", correcting()}, {"anew", m_anew}};
+    if (const auto pair = rider()) {
+        common["rider"] = pair->first;
+        common["path"] = pair->second;
+    }
+    if (m_selection.size() > 1) {
+        common.insert({{"type", "several"}, {"count", m_selection.size()}});
+        return common;
+    }
     const QString name = selected();
     const Step *step = m_scene.definition(name);
     if (!step || !m_world.objects.contains(name))
@@ -349,6 +373,7 @@ QVariantMap Backend::properties() const {
     QVariantMap map{{"type", "object"}, {"name", name}, {"kind", object.kind}, {"line", step->line}, {"fields", fields},
                     {"x", at.x()}, {"y", at.y()}, {"shown", m_world.shown.contains(name)},
                     {"color", object.parts.isEmpty() ? QColor() : words || object.kind == "Dot" ? object.parts[0].fill : object.parts[0].stroke}};
+    map.insert(common);
     // Whether its width and height are its own to set apart.
     map["free"] = (object.kind == "Rectangle" || object.kind == "Ellipse" || object.kind == "Axes") && !m_animating && !m_source.mid(step->start, step->end - step->start).contains(".rotate(");
     if (const auto ends = editor().lineEnds(name, m_time))
@@ -370,11 +395,12 @@ bool Backend::apply(const Edit &edit, bool follows) {
         emit said(edit.error);
         return false;
     }
+    if (edit.pieces.isEmpty())
+        return false;
     if (m_playing)
         togglePlaying();
     QList<Edit::Piece> pieces = edit.pieces;
     std::sort(pieces.begin(), pieces.end(), [](const auto &a, const auto &b) { return a.start > b.start; });
-    // The playhead first: reading the new text clamps it to the new end.
     QTextCursor cursor(m_document);
     if (follows)
         cursor.joinPreviousEditBlock();
@@ -451,8 +477,71 @@ void Backend::moveTo(const QList<QPair<QString, QPointF>> &places, bool follows)
         apply(editor().together(edits, m_time), follows);
 }
 
+std::optional<QPair<QString, QString>> Backend::rider() const {
+    auto moves = [this](const QString &name) {
+        const Object object = m_world.objects.value(name);
+        return m_world.objects.contains(name) && !isGrid(object.kind) && object.kind != "plot";
+    };
+    auto leads = [this](const QString &name) { return isPath(m_world.objects.value(name).kind); };
+    if (m_selection.size() == 2) {
+        // Of two that could each be the path, the larger is.
+        QString a = m_selection[0], b = m_selection[1];
+        const QSizeF one = m_world.objects.value(a).bounds().size(), two = m_world.objects.value(b).bounds().size();
+        if (one.width() + one.height() > two.width() + two.height())
+            std::swap(a, b);
+        if (moves(a) && leads(b))
+            return qMakePair(a, b);
+        if (moves(b) && leads(a))
+            return qMakePair(b, a);
+    } else if (m_selection.size() == 1 && moves(selected())) {
+        const QPointF at = m_world.objects.value(selected()).center();
+        for (auto name = m_world.shown.crbegin(); name != m_world.shown.crend(); ++name) {
+            const Object path = m_world.objects.value(*name);
+            if (*name == selected() || !isPath(path.kind) || path.parts.isEmpty())
+                continue;
+            const QPainterPath &line = path.parts[0].path;
+            if (QLineF(pointAlong(line, nearestAlong(line, at)), at).length() < 0.02)
+                return qMakePair(selected(), *name);
+        }
+    }
+    return {};
+}
+
+bool Backend::correcting() const {
+    if (!m_animating || m_anew)
+        return false;
+    for (const Step &step : m_scene.steps)
+        if (step.kind == Step::Play && std::abs(step.finish() - m_time) < 1e-6)
+            for (const Animation &animation : step.animations)
+                if ((animation.kind == "animate" || animation.kind == "MoveAlongPath") && m_selection.contains(animation.target))
+                    return true;
+    return false;
+}
+
+void Backend::startMove() {
+    if (!m_animating || m_selection.isEmpty())
+        return;
+    m_anew = true;
+    emit selectionChanged();
+}
+
+void Backend::follow() {
+    if (!editable())
+        return;
+    settle(m_selection);
+    const auto pair = rider();
+    if (!pair) {
+        emit said(tr("Pick an object and the shape, line or graph it should move along"));
+        return;
+    }
+    if (apply(editor().follow(pair->first, pair->second, m_time)))
+        select(pair->first);
+}
+
 void Backend::beginDrag() {
     m_dragging = false;
+    m_paths.clear();
+    m_along.clear();
     m_dragged.clear();
     m_still.clear();
     if (m_selection.isEmpty() || !editable())
@@ -461,6 +550,13 @@ void Backend::beginDrag() {
     for (const QString &name : carriers(m_selection, true))
         if (m_world.objects.contains(name))
             m_dragged.insert(name, m_world.objects.value(name).bounds());
+    // Something small can be put right on a curve.
+    if (m_dragged.size() == 1 && m_dragged.begin()->width() <= 1 && m_dragged.begin()->height() <= 1)
+        for (const QString &name : std::as_const(m_world.shown)) {
+            const Object object = m_world.objects.value(name);
+            if (!m_dragged.contains(name) && isPath(object.kind) && !object.parts.isEmpty())
+                m_paths << qMakePair(name, object.parts[0].path);
+        }
     for (const QString &name : std::as_const(m_world.shown)) {
         const Object object = m_world.objects.value(name);
         // Its own graph moves along with the axes, so it is no landmark.
@@ -482,6 +578,18 @@ void Backend::dragBy(QPointF delta, double reach) {
     }
     box.translate(delta);
     QVariantList guides;
+    m_along.clear();
+    double closest = reach;
+    QPointF onto;
+    for (const auto &[name, path] : std::as_const(m_paths)) {
+        const QPointF at = pointAlong(path, nearestAlong(path, box.center()));
+        const double away = QLineF(at, box.center()).length();
+        if (away < closest) {
+            closest = away;
+            onto = at - box.center();
+            m_along = name;
+        }
+    }
     // The nearest of the lines that an edge or the middle could rest on.
     auto snap = [&](bool across) {
         const double low = across ? box.left() : box.top(), high = across ? box.right() : box.bottom(), middle = (low + high) / 2;
@@ -508,8 +616,12 @@ void Backend::dragBy(QPointF delta, double reach) {
             guides << QVariantMap{{"across", across}, {"at", line}};
         return by;
     };
-    const double right = snap(true), up = snap(false);
-    delta += QPointF(right, up);
+    if (m_along.isEmpty()) {
+        const double right = snap(true), up = snap(false);
+        delta += QPointF(right, up);
+    } else {
+        delta += onto;
+    }
     setGuides(guides);
     QList<QPair<QString, QPointF>> places;
     for (auto it = m_dragged.cbegin(); it != m_dragged.cend(); ++it)
@@ -545,7 +657,12 @@ void Backend::dragLineEnd(bool end, QPointF to, double reach) {
 }
 
 void Backend::endDrag() {
+    // Taken from one place on a curve to another, it goes along the curve.
+    if (m_dragging && m_animating && !m_along.isEmpty() && m_dragged.size() == 1)
+        apply(editor().bend(m_dragged.begin().key(), m_along, m_time), true);
     m_dragging = false;
+    m_paths.clear();
+    m_along.clear();
     m_dragged.clear();
     m_still.clear();
     setGuides({});
@@ -634,15 +751,82 @@ void Backend::addObject(const QString &kind, QPointF at) {
         select(edit.name);
 }
 
+void Backend::addInSpace(const QString &kind) {
+    static const QHash<QString, QSizeF> sizes{{"Text", {3, 1}}, {"MathTypst", {4, 1}}, {"Dot", {0.6, 0.6}}, {"Line", {2.4, 0.6}},
+                                              {"Arrow", {2.4, 0.6}}, {"Rectangle", {3.4, 1.9}}};
+    const QSizeF size = sizes.value(kind, {2.4, 2.4});
+    QList<QRectF> taken;
+    QList<QPolygonF> lines;
+    for (const QString &name : std::as_const(m_world.shown)) {
+        const Object object = m_world.objects.value(name);
+        // A plane fills the frame, and is there to be drawn on.
+        if (object.kind == "NumberPlane")
+            continue;
+        const bool open = isGrid(object.kind) || object.kind == "plot" || object.kind == "Line" || object.kind == "Arrow";
+        if (!open)
+            taken << object.bounds();
+        else
+            for (const Part &part : object.parts)
+                lines << part.path.toSubpathPolygons();
+    }
+    auto clear = [&](const QRectF &box) {
+        if (std::any_of(taken.begin(), taken.end(), [&](const QRectF &each) { return each.intersects(box); }))
+            return false;
+        for (const QPolygonF &line : std::as_const(lines))
+            for (int i = 1; i < line.size(); ++i) {
+                const double length = QLineF(line[i - 1], line[i]).length();
+                for (double at = 0; at <= length; at += 0.2)
+                    if (box.contains(QLineF(line[i - 1], line[i]).pointAt(length > 0 ? at / length : 0)))
+                        return false;
+            }
+        return true;
+    };
+    // Nearest to the middle first, above before below and right before left.
+    QPointF best;
+    double nearest = 1e9;
+    for (double y = 3; y >= -3; y -= 0.5)
+        for (double x = 6; x >= -6; x -= 0.5) {
+            const QPointF at(x, y);
+            const QRectF box(at - QPointF(size.width() / 2, size.height() / 2), size);
+            if (std::hypot(x, y) < nearest && std::abs(x) + size.width() / 2 < frameWidth / 2 && std::abs(y) + size.height() / 2 < frameHeight / 2 && clear(box)) {
+                nearest = std::hypot(x, y);
+                best = at;
+            }
+        }
+    addObject(kind, best);
+}
+
+void Backend::duplicate() {
+    if (m_selection.isEmpty() || !editable())
+        return;
+    settle(m_selection);
+    // In the order they are on screen: axes come before the graphs on them.
+    QStringList names, made;
+    for (const QString &name : std::as_const(m_world.shown))
+        if (m_selection.contains(name))
+            names << name;
+    if (names.isEmpty())
+        return;
+    if (apply(editor().duplicate(names, m_time, &made))) {
+        m_selection = made;
+        emit selectionChanged();
+    }
+}
+
 void Backend::addWait() {
     if (editable())
         apply(editor().addWait(m_time));
 }
 
 void Backend::nudge(double x, double y) {
+    const bool more = m_nudged == m_document->revision() && m_nudgedNames == m_selection && m_nudgedAt == m_time;
     beginDrag();
+    m_dragging = more;
     dragBy({x, y}, 0);
     endDrag();
+    m_nudged = m_document->revision();
+    m_nudgedNames = m_selection;
+    m_nudgedAt = m_time;
 }
 
 bool Backend::scale(double across, double up, bool follows) {
@@ -688,6 +872,21 @@ bool Backend::setProperty(const QString &key, const QString &value) {
     if (m_selection.size() != 1 || !editable())
         return false;
     const QString name = selected();
+    if (key == "x" || key == "y") {
+        bool ok = false;
+        double number = QLocale().toDouble(value, &ok);
+        if (!ok)
+            number = value.toDouble(&ok);
+        if (!ok || !std::isfinite(number) || std::abs(number) > 1000) {
+            emit said(tr("%1 isn't a place").arg(value));
+            return false;
+        }
+        const QPointF at = m_world.objects.value(name).center();
+        beginDrag();
+        dragBy(key == "x" ? QPointF(number - at.x(), 0) : QPointF(0, number - at.y()), 0);
+        endDrag();
+        return true;
+    }
     QString code;
     if (key == "function") {
         // As it is written on paper, too: x^2, sin(x), pi.
@@ -788,9 +987,22 @@ void Backend::setStepAnimation(int step, int animation, const QString &kind) {
         apply(editor().setAnimation(step, animation, kind));
 }
 
+int Backend::stepHere() const {
+    if (m_selectedStep >= 0)
+        return m_selectedStep;
+    for (int i = 0; i < m_scene.steps.size(); ++i)
+        if (const Step &step = m_scene.steps[i]; step.kind == Step::Play && m_time > step.begin + 1e-6 && m_time < step.finish() + 1e-6)
+            return i;
+    return -1;
+}
+
 void Backend::moveStep(int direction) {
-    if (m_selectedStep < 0 || !editable() || !m_scene.steps[m_selectedStep].timed())
+    if (!editable())
         return;
+    const int here = stepHere();
+    if (here < 0 || !m_scene.steps[here].timed())
+        return;
+    m_selectedStep = here;
     // It is found again by its place among the timed ones.
     int place = 0;
     for (int i = 0; i < m_selectedStep; ++i)
@@ -807,8 +1019,25 @@ void Backend::moveStep(int direction) {
 }
 
 void Backend::joinPrevious() {
-    if (m_selectedStep >= 0 && editable() && apply(editor().joinPrevious(m_selectedStep)))
-        selectStep(-1);
+    if (!editable())
+        return;
+    const int here = stepHere();
+    if (here < 0) {
+        emit said(tr("There is no animation at the playhead"));
+        return;
+    }
+    const bool picked = m_selectedStep >= 0;
+    const Edit edit = editor().joinPrevious(here);
+    if (!apply(edit))
+        return;
+    // On the end of the two, now one.
+    for (int i = 0; i < m_scene.steps.size(); ++i)
+        if (const Step step = m_scene.steps[i]; step.kind == Step::Play && std::abs(step.begin - edit.time) < 1e-6) {
+            if (picked)
+                selectStep(i);
+            setTime(step.finish());
+            return;
+        }
 }
 
 void Backend::undo() { m_document->undo(); }

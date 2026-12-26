@@ -73,34 +73,47 @@ QPointF Stage::toItem(QPointF point) const { return toPixels(frame()).map(point)
 
 QPointF Stage::toScene(QPointF point) const { return toPixels(frame()).inverted().map(point); }
 
-QString Stage::objectAt(QPointF point) const {
+QString Stage::objectAt(QPointF point, bool picked) const {
     if (!m_backend)
         return {};
     const World &world = m_backend->world();
     const QPointF at = toScene(point);
     // A few pixels round a thin line or a dot still count as on it.
     const double reach = 6 * frameHeight / std::max(1.0, frame().height());
+    const QStringList selection = picked ? m_backend->selection() : QStringList();
+    // What is really there comes first, then a line close by, then the inside
+    // of an empty outline: nothing under one is out of reach.
+    QString onLine, close, within;
     for (auto name = world.shown.crbegin(); name != world.shown.crend(); ++name) {
         const Object object = world.objects.value(*name);
-        const QRectF box = object.bounds().adjusted(-reach, -reach, reach, reach);
-        if (!box.contains(at))
+        const QRectF box = object.bounds();
+        if (!box.adjusted(-reach, -reach, reach, reach).contains(at))
             continue;
         const bool words = object.kind == "Text" || object.kind == "MathTypst";
-        if (words)
-            return *name;
+        const bool open = object.kind == "Line" || object.kind == "Arrow" || object.kind == "plot" || isGrid(object.kind);
+        // As good as on something too small to hit.
+        bool on = words || std::max(box.width(), box.height()) < 0.6, drawn = false, near = false, inside = false;
         for (const Part &part : object.parts) {
-            // An outline is as easy to grab by its inside, but what is open
-            // or a grid has none.
-            const bool open = object.kind == "Line" || object.kind == "Arrow" || object.kind == "plot" || isGrid(object.kind);
-            if (!open && part.path.contains(at))
-                return *name;
+            if (on)
+                break;
+            const bool contains = !open && part.path.contains(at);
+            on = contains && part.fillOpacity > 0;
+            inside |= contains;
             QPainterPathStroker stroker;
             stroker.setWidth(2 * reach);
-            if (stroker.createStroke(part.path).contains(at))
-                return *name;
+            near |= stroker.createStroke(part.path).contains(at);
+            stroker.setWidth(std::max(0.05, part.strokeWidth / 100));
+            drawn |= stroker.createStroke(part.path).contains(at);
         }
+        if (selection.contains(*name) && (on || drawn || near || inside))
+            return *name;
+        if (on)
+            return onLine.isEmpty() ? *name : onLine;
+        for (const auto &[hit, first] : {std::pair(drawn, &onLine), std::pair(near, &close), std::pair(inside, &within)})
+            if (hit && first->isEmpty())
+                *first = *name;
     }
-    return {};
+    return !onLine.isEmpty() ? onLine : !close.isEmpty() ? close : within;
 }
 
 void Stage::paint(QPainter *painter) {

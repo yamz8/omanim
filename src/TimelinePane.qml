@@ -5,10 +5,16 @@ import QtQuick.Controls
 // Time runs left to right in every language, as in the exported film.
 Item {
     id: pane
-    readonly property real scale_: Math.max(48, Math.min(140, (width - 48) / Math.max(1, backend.duration)))
+    readonly property real scale_: Math.max(72, Math.min(140, (width - 48) / Math.max(1, backend.duration)))
     readonly property int inset: 16
     LayoutMirroring.enabled: false
     LayoutMirroring.childrenInherit: true
+
+    function title(animation) {
+        if (!animation.target)
+            return animation.what
+        return animation.target + "  " + animation.what + (animation.along ? " " + animation.along : "")
+    }
 
     function reveal() {
         const x = inset + backend.time * scale_
@@ -86,7 +92,7 @@ Item {
                 Column {
                     visible: !block.code
                     anchors.fill: parent
-                    anchors.margins: 8
+                    anchors.margins: 6
                     clip: true
                     spacing: 1
                     Repeater {
@@ -94,7 +100,9 @@ Item {
                         delegate: Text {
                             required property var modelData
                             width: parent.width
-                            text: modelData.what + (modelData.target ? "  " + modelData.target : "")
+                            // Which object it is comes first: that is what is
+                            // left of it in a short step.
+                            text: pane.title(modelData)
                             color: theme.foreground
                             font.pixelSize: theme.textSize
                             elide: Text.ElideRight
@@ -139,6 +147,21 @@ Item {
                     if (each.type !== "code" && Math.abs(pane.inset + (each.begin + each.duration) * pane.scale_ - 3 - x) < 5)
                         return each.step
                 return -1
+            }
+            // All of what a step does, when its block has no room to say it.
+            readonly property var under: containsMouse && !pressed ? block(mouseX) : null
+            function block(x) {
+                for (const each of backend.timeline)
+                    if (each.type === "play" && x >= pane.inset + each.begin * pane.scale_ && x < pane.inset + (each.begin + each.duration) * pane.scale_)
+                        return each
+                return null
+            }
+            ToolTip {
+                visible: grip.under !== null
+                delay: 600
+                x: grip.under ? pane.inset + grip.under.begin * pane.scale_ : 0
+                y: -height - 4
+                text: grip.under ? grip.under.animations.map(pane.title).join("\n") : ""
             }
             onPressed: mouse => {
                 step = at(mouse.x)

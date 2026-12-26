@@ -10,6 +10,9 @@ GridLayout {
     property string value: ""
     property bool wide: false
     property bool editable: true
+    // What a screen reader calls it, when no caption says.
+    property string spoken: label
+    property int room: 96
     property var commit: function(text) { return true }
     signal done()
 
@@ -30,8 +33,9 @@ GridLayout {
     TextInput {
         id: input
         objectName: "input"
+        Accessible.name: field.spoken
         Layout.fillWidth: field.wide
-        Layout.preferredWidth: 96
+        Layout.preferredWidth: field.room
         Layout.preferredHeight: 32
         leftPadding: 10
         rightPadding: 10
