@@ -149,6 +149,8 @@ Edit Editor::insertAfter(int step, const QStringList &lines) const {
 
 Edit Editor::addObject(const QString &kind, QPointF at, double time) const {
     QString base = kind.toLower();
+    if (kind == "NumberPlane")
+        base = "plane";
     if (kind == "MathTypst")
         base = "equation";
     QString name = base;

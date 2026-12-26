@@ -464,6 +464,8 @@ public:
         const double sx = width / (x.to - x.from), sy = height / (y.to - y.from);
         object.coordinates = QTransform(sx, 0, 0, sy, -sx * (x.from + x.to) / 2, -sy * (y.from + y.to) / 2);
         object.range = {x.from, x.to};
+        object.heights = {y.from, y.to};
+        object.step = x.step;
         // The axes cross at zero, or at the end nearest to it.
         const double cx = std::clamp(0.0, x.from, x.to), cy = std::clamp(0.0, y.from, y.to);
         const QTransform &map = object.coordinates;
@@ -525,29 +527,33 @@ public:
         static const QSet<QString> understood{"function", "x_range", "color", "stroke_width", "stroke_opacity"};
         for (int i = 1; i < call.children.size(); ++i)
             unknown |= !call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword);
-        const Range over = range(constructorArgument(call, "x_range"), {axes.range.x(), axes.range.y(), 1});
-        Part part;
-        bool drawing = false, any = false;
-        constexpr int samples = 240;
+        const Node *given = constructorArgument(call, "x_range");
+        Range over = range(given, {axes.range.x(), axes.range.y(), axes.step});
+        // Ten points to a tick, unless the graph's own range says how far apart.
+        if (!given || given->children.size() < 3)
+            over.step = axes.step / 10;
         m_strange = false;
+        // A point Manim takes without a value there leaves the film without the
+        // graph, so the canvas mustn't show one.
+        for (double x = over.from; x < over.to + over.step; x += over.step) {
+            const auto y = valueAt(*function, std::min(x, over.to));
+            if (!y || std::abs(*y) > 1e6 || m_strange)
+                return false;
+        }
+        Part part;
+        constexpr int samples = 240;
         for (int i = 0; i <= samples; ++i) {
             const double x = over.from + (over.to - over.from) * i / samples;
             const auto y = valueAt(*function, x);
-            // Off to infinity, the pen lifts.
-            if (!y || std::abs(*y) > 1e4) {
-                drawing = false;
+            if (!y || std::abs(*y) > 1e6)
                 continue;
-            }
             const QPointF at = axes.coordinates.map(QPointF(x, *y));
-            drawing ? part.path.lineTo(at) : part.path.moveTo(at);
-            drawing = any = true;
+            part.path.elementCount() ? part.path.lineTo(at) : part.path.moveTo(at);
         }
-        if (!any || m_strange)
-            return false;
         const Node *paint = call.argument("color");
-        const QColor given = color(paint);
-        unknown |= paint && !given.isValid();
-        part.stroke = part.fill = given.isValid() ? given : QColor(Qt::white);
+        const QColor tint = color(paint);
+        unknown |= paint && !tint.isValid();
+        part.stroke = part.fill = tint.isValid() ? tint : QColor(Qt::white);
         part.strokeWidth = numberOr(call.argument("stroke_width"), 4);
         part.strokeOpacity = numberOr(call.argument("stroke_opacity"), 1);
         object.parts = {part};
@@ -596,6 +602,7 @@ public:
                 corners << (i % 2 ? inner : outer) * QPointF(std::cos(pi / 2 + i * pi / n), std::sin(pi / 2 + i * pi / n));
             part.path = polygon(corners);
         } else if (kind == "Line" || kind == "Arrow") {
+            object.arrowWidth = numberOr(argument("stroke_width"), 6);
             object.parts = line(kind == "Arrow", pointOr(argument("start"), {-1, 0}), pointOr(argument("end"), {1, 0}),
                                 numberOr(argument("buff"), kind == "Arrow" ? 0.25 : 0), numberOr(argument("stroke_width"), kind == "Arrow" ? 6 : 4));
         } else if (kind == "Text") {
@@ -732,6 +739,22 @@ public:
         return object.parts;
     }
 
+    // An arrow's head keeps its size as Manim scales it.
+    static void scaleArrow(Object &object, double factor) {
+        Part &shaft = object.parts[0], &head = object.parts[1];
+        if (shaft.path.isEmpty() || head.path.elementCount() < 3)
+            return;
+        const QPointF start = shaft.path.elementAt(0), end = head.path.elementAt(0);
+        const QPointF base = (QPointF(head.path.elementAt(1)) + QPointF(head.path.elementAt(2))) / 2;
+        const QPointF middle = (start + end) / 2;
+        const QPointF from = middle + (start - middle) * factor, to = middle + (end - middle) * factor;
+        head.path.translate(to - end);
+        QPainterPath path(from);
+        path.lineTo(to + base - end);
+        shaft.path = path;
+        shaft.strokeWidth = std::min(object.arrowWidth, 5 * QLineF(from, to).length());
+    }
+
     void apply(Object &object, const Node &call) {
         const QString &method = call.children[0].text;
         const auto given = call.positional();
@@ -759,7 +782,10 @@ public:
             object.moveTo(method == "set_x" ? QPointF(value, box.center().y()) : QPointF(box.center().x(), value));
         } else if (method == "scale" && first) {
             const double factor = numberOr(first, 1);
-            about(QTransform::fromScale(factor, factor));
+            if (object.kind == "Arrow" && object.parts.size() == 2 && !call.argument("scale_tips"))
+                scaleArrow(object, factor);
+            else
+                about(QTransform::fromScale(factor, factor));
         } else if ((method == "scale_to_fit_width" || method == "scale_to_fit_height") && first) {
             const double size = method == "scale_to_fit_width" ? box.width() : box.height();
             const double factor = size > 0 ? numberOr(first, size) / size : 1;
@@ -856,6 +882,9 @@ public:
             w.show(animation.target);
             object.parts = mixObjects(before.parts, target.parts, t);
             object.coordinates = target.coordinates;
+            object.range = target.range;
+            object.heights = target.heights;
+            object.step = target.step;
         } else if (appearing().contains(kind)) {
             w.show(animation.target);
             if (kind == "FadeIn") {
@@ -1181,6 +1210,45 @@ bool isKnownKind(const QString &kind) {
 }
 
 bool isGrid(const QString &kind) { return kind == "Axes" || kind == "NumberPlane"; }
+
+std::optional<QPointF> stretchOf(const Node &function, const Object &axes) {
+    World world;
+    Runner runner(world);
+    constexpr int samples = 1000;
+    const double from = axes.range.x(), size = axes.range.y() - from;
+    auto at = [&](int i) { return from + size * i / samples; };
+    QList<std::optional<double>> values;
+    for (int i = 0; i <= samples; ++i) {
+        // Zero is where most of them end, and adding up to it misses it.
+        const double x = std::abs(at(i)) < size * 1e-9 ? 0 : at(i);
+        values << runner.valueAt(function, x);
+    }
+    int first = 0, last = -1;
+    for (int i = 0; i <= samples; ++i) {
+        if (!values[i])
+            continue;
+        int a = i, b = i;
+        while (b < samples && values[b + 1])
+            ++b;
+        i = b;
+        // Beside a gap it may run off to infinity, far from the axes.
+        auto off = [&](int k) { return *values[k] < axes.heights.x() || *values[k] > axes.heights.y(); };
+        while (a > 0 && a < b && off(a))
+            ++a;
+        while (b < samples && a < b && off(b))
+            --b;
+        // Of two as long, the one to the right: 1 / x is drawn above zero.
+        if (b - a >= last - first) {
+            first = a;
+            last = b;
+        }
+    }
+    if (last <= first)
+        return {};
+    // Rounded inward, so the ends still have values.
+    const double left = std::ceil(at(first) * 100 - 1e-6) / 100, right = std::floor(at(last) * 100 + 1e-6) / 100;
+    return left < right ? std::optional(QPointF(left, right)) : std::nullopt;
+}
 
 // `axes.plot(…)`, by its name.
 bool isPlot(const Node &node) {

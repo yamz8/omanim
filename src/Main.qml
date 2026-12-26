@@ -530,7 +530,7 @@ ApplicationWindow {
                             hint: qsTr("Space")
                             onClicked: { win.closeFilm(); backend.togglePlaying() }
                         }
-                        ActionButton { Layout.fillWidth: true; text: qsTr("Add pause"); hint: "W"; onClicked: backend.addWait() }
+                        ActionButton { Layout.fillWidth: true; leftPadding: 6; rightPadding: 6; text: qsTr("Add pause"); hint: "W"; onClicked: backend.addWait() }
                         Label {
                             Layout.fillWidth: true
                             horizontalAlignment: Text.AlignHCenter

@@ -33,7 +33,10 @@ struct Object {
     QList<Part> parts;
     // From the numbers on its axes to the frame, for Axes and NumberPlane.
     QTransform coordinates;
-    QPointF range;
+    // How thick an arrow is when it is long enough.
+    double arrowWidth = 6;
+    QPointF range, heights;
+    double step = 1;
     QRectF bounds() const;
     QPointF center() const { return bounds().center(); }
     void transform(const QTransform &transform);
@@ -106,6 +109,9 @@ QStringList positionalNames(const QString &kind);
 bool isKnownKind(const QString &kind);
 bool isPlot(const Py::Node &node);
 bool isGrid(const QString &kind);
+// The longest stretch of these axes, or what of it isn't far off them, where a
+// function has values. Manim draws nothing of a graph that has none somewhere.
+std::optional<QPointF> stretchOf(const Py::Node &function, const Object &axes);
 // An argument of a constructor, by name or by place, or null.
 const Py::Node *constructorArgument(const Py::Node &constructor, const QString &name);
 // The constructor under a chain of methods: Circle(…) in Circle(…).shift(UP).

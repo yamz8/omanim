@@ -164,6 +164,26 @@ private slots:
         QVERIFY(app.backend.source() != before);
     }
 
+    void drawsAFunctionWhereItHasValues() {
+        App app;
+        app.backend.addGraph();
+        for (const auto &[function, code] : {std::pair("sqrt(x)", "lambda x: np.sqrt(x), x_range=[0, 5], color"), std::pair("log(x)", "lambda x: np.log(x), x_range=[0.05, 5]"),
+                                             std::pair("1/x", "lambda x: 1/x, x_range=[0.34, 5]"), std::pair("arcsin(x)", "lambda x: np.arcsin(x), x_range=[-1, 1]")}) {
+            QVERIFY2(app.backend.setProperty("function", function), function);
+            QVERIFY2(app.backend.source().contains(code), qPrintable(app.backend.source()));
+        }
+        QVERIFY(app.backend.setProperty("function", "sin(x)"));
+        QVERIFY(app.backend.source().contains("np.sin(x), x_range=[-5, 5]"));
+        // One given by hand stays while the function has values on it.
+        QVERIFY(app.backend.setProperty("x_range", "1, 3"));
+        QVERIFY(app.backend.setProperty("function", "1/x"));
+        QVERIFY(app.backend.source().contains("1/x, x_range=[1, 3]"));
+        // Nowhere at all is no graph.
+        QVERIFY(!app.backend.setProperty("function", "sqrt(-1 - x^2)"));
+        app.backend.undo();
+        QVERIFY(app.backend.source().contains("np.sin(x), x_range=[1, 3]"));
+    }
+
     void movesAGraphByItsAxes() {
         App app;
         app.backend.addGraph();

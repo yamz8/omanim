@@ -31,5 +31,8 @@ AbstractButton {
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
+        // Some languages need more room than a narrow button has.
+        fontSizeMode: Text.HorizontalFit
+        minimumPixelSize: 8
     }
 }

@@ -98,12 +98,13 @@ private slots:
         QVERIFY(near(world.objects.value("axes").center(), {1, 1}));
     }
 
-    void liftsThePenWhereAFunctionHasNoValue() {
-        const Scene s = Scene::read(scene("a = Axes()\ng = a.plot(lambda x: 1 / x)\nh = a.plot(lambda x: np.log(x))\nb = a.plot(lambda x: open(x))\n"
-                                          "c = a.plot(lambda x: missing(x) + 1)\nd = Axes(x_range=[0, 1e9, 1e-9])"));
-        QVERIFY(s.steps[1].understood && s.steps[2].understood);
-        QVERIFY(!s.steps[3].understood && !s.steps[4].understood && !s.steps[5].understood);
-        QCOMPARE(s.at(0).objects.value("g").parts[0].path.toSubpathPolygons().size(), 2);
+    void leavesGraphsManimCantDrawToIt() {
+        // Each of these is blank in Manim's film.
+        for (const char *function : {"1 / x", "np.log(x)", "np.sqrt(x)", "x**0.5", "np.arcsin(x)", "open(x)", "missing(x) + 1"})
+            QVERIFY2(!Scene::read(scene(QString("a = Axes(x_range=[-5, 5])\ng = a.plot(lambda x: %1)").arg(function))).steps[1].understood, function);
+        for (const char *graph : {"np.sqrt(x), x_range=[0, 5]", "np.log(x), x_range=[0.01, 5]", "1 / x, x_range=[-4.55, 5]", "np.tan(x)"})
+            QVERIFY2(Scene::read(scene(QString("a = Axes(x_range=[-5, 5])\ng = a.plot(lambda x: %1)").arg(graph))).steps[1].understood, graph);
+        QVERIFY(!Scene::read(scene("d = Axes(x_range=[0, 1e9, 1e-9])")).steps[0].understood);
     }
 
     void addsAGraphWithAxesOrOnThem() {
@@ -135,6 +136,14 @@ private slots:
         const Editor joining(one, oneScene);
         const QString joined = joining.together({joining.place("a", {5, 0}, 2, true), joining.place("b", {4, 0}, 2, true)}, 2).applied(one);
         QVERIFY2(joined.contains("self.play(a.animate.move_to([5, 0, 0]), b.animate.move_to([4, 0, 0]))"), qPrintable(joined));
+    }
+
+    void keepsAnArrowsHeadAsItIsScaled() {
+        const Scene s = Scene::read(scene("a = Arrow(start=[-2, 0, 0], end=[2, 0, 0], buff=0)\nb = Arrow(start=[-2, 0, 0], end=[2, 0, 0], buff=0).scale(0.5)\nself.add(a, b)"));
+        const World world = s.at(0);
+        const Object whole = world.objects.value("a"), half = world.objects.value("b");
+        QVERIFY(qAbs(whole.parts[1].path.boundingRect().width() - half.parts[1].path.boundingRect().width()) < 1e-6);
+        QVERIFY(qAbs(half.bounds().width() - 2) < 1e-6);
     }
 
     void sizesAcrossAndUpApart() {

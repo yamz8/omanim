@@ -305,7 +305,7 @@ QVariantMap Backend::properties() const {
         {"Circle", {"radius"}},   {"Dot", {"radius"}},        {"Square", {"side_length"}},      {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"n", "outer_radius"}}, {"Text", {"text", "font_size"}}, {"MathTypst", {"math_expression", "font_size"}},
         {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}},
-        {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function"}},
+        {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function", "x_range"}},
     };
     static const QHash<QString, double> usual{{"radius", 1}, {"side_length", 2}, {"width", 4}, {"height", 2}, {"n", 5},
                                               {"outer_radius", 1}, {"font_size", 48}, {"fill_opacity", 0}, {"stroke_width", 4}, {"x_length", 12}, {"y_length", 6}};
@@ -327,6 +327,11 @@ QVariantMap Backend::properties() const {
                 value = m_source.mid(node->children[0].start, node->children[0].end - node->children[0].start);
             else if (node)
                 value = m_source.mid(node->start, node->end - node->start).remove('[').remove(']').remove('(').remove(')');
+            // A graph is as wide as its axes unless it says.
+            if (!node && object.kind == "plot") {
+                const Object axes = m_world.objects.value(root->children[0].children[0].text);
+                value = QLocale::c().toString(axes.range.x(), 'g', 6) + ", " + QLocale::c().toString(axes.range.y(), 'g', 6);
+            }
             fields << QVariantMap{{"key", key}, {"value", value}, {"text", key == "function"}, {"plain", true}};
             continue;
         }
@@ -690,8 +695,26 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         const Py::Node *old = constructorArgument(*chainRoot(m_scene.definition(name)->node), "function");
         code = "lambda " + (old && old->kind == Py::Node::Lambda ? old->text : QString("x")) + ": "
             + QString(value).replace('^', "**").replace(bare, "np.\\1").trimmed();
-        const Edit edit = editor().setArgument(name, key, code);
-        if (Py::expression(code, 0, int(code.size())).kind != Py::Node::Lambda || !takesFunction(edit)) {
+        Edit edit = editor().setArgument(name, key, code);
+        const Py::Node function = Py::expression(code, 0, int(code.size()));
+        const Py::Node *root = chainRoot(m_scene.definition(name)->node);
+        if (function.kind == Py::Node::Lambda && old && isPlot(*root)) {
+            const Object axes = m_world.objects.value(root->children[0].children[0].text);
+            auto rangeOf = [&](const Py::Node &of) {
+                const auto over = stretchOf(of, axes);
+                return over ? '[' + QString::number(over->x()) + ", " + QString::number(over->y()) + ']' : QString();
+            };
+            // Drawn only where it has values: log(x) from just above 0. A range
+            // chosen so for the last function goes with it; any other stays.
+            const Py::Node *given = constructorArgument(*root, "x_range");
+            const bool chosen = given && m_source.mid(given->start, given->end - given->start) == rangeOf(*old);
+            const QString range = chosen || !takesFunction(edit) ? rangeOf(function) : QString();
+            if (!range.isEmpty() && given)
+                edit.pieces << editor().setArgument(name, "x_range", range).pieces;
+            else if (!range.isEmpty())
+                edit = editor().setArgument(name, key, code + ", x_range=" + range);
+        }
+        if (function.kind != Py::Node::Lambda || !takesFunction(edit)) {
             emit said(tr("%1 isn't a function of x the canvas can draw").arg(value));
             return false;
         }

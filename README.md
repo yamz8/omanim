@@ -10,7 +10,7 @@ Press `1` for a circle, or pick any shape on the left. It is added at the playhe
 
 Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
 
-Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - cos(x)`. A graph stays on its axes, so dragging either moves both.
+Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - cos(x)`. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
 
 On the timeline, drag a step's right edge to change how long it takes, move it with `[` and `]`, and press `J` to play it together with the one before.
 
