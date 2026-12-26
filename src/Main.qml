@@ -85,9 +85,11 @@ ApplicationWindow {
             home()
     }
     function closeFilm() {
-        if (showFilm)
-            film.item.stop()
+        if (!showFilm)
+            return
+        // Stopped, it is at its start, where the playhead shouldn't follow.
         showFilm = false
+        film.item.stop()
     }
     // Going to a time takes the film there, too.
     function go(action) {

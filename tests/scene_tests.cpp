@@ -255,7 +255,7 @@ private slots:
         const QString text = scene("a = Circle()\nself.play(Create(a))\nb = Square()\nself.play(FadeIn(b), run_time=2)");
         const Edit edit = Editor(text, Scene::read(text)).joinPrevious(3);
         QCOMPARE(edit.error, QString());
-        QCOMPARE(edit.applied(text), scene("a = Circle()\nb = Square()\nself.play(Create(a), FadeIn(b))"));
+        QCOMPARE(edit.applied(text), scene("a = Circle()\nb = Square()\nself.play(Create(a), FadeIn(b, run_time=2))"));
         QVERIFY(!Editor(moving, Scene::read(moving)).joinPrevious(2).error.isEmpty());
     }
 
@@ -668,6 +668,63 @@ private slots:
         QVERIFY(near(center(s, "a", 0.5), {2, 2}));
         QVERIFY(near(center(s, "a", 1), {4, 2}));
         QVERIFY(near(center(Scene::read(scene("line = Line(start=[-1, 0, 0], end=[1, 0, 0])\nt = Dot().move_to([0, 1, 0])\nself.add(line, t)\nt.add_updater(lambda m: m.move_to(line.get_center() + [0, 1, 0]))\nself.wait()")), "t", 0.5), {0, 1}));
+    }
+
+    // Side by side, each still does what it did alone.
+    void joinsWithoutChangingEither() {
+        const QStringList firsts{"a.animate.shift(UP)", "a.animate(rate_func=linear).shift(UP)", "a.animate.shift(UP), rate_func=rush_into", "a.animate.shift(UP), run_time=2", "a.animate(run_time=3).shift(UP), rate_func=linear, run_time=2"};
+        const QStringList seconds{"b.animate.shift(UP)", "FadeIn(b)", "Create(b, run_time=2)", "b.animate.shift(UP), rate_func=linear", "b.animate.shift(UP), rate_func=rush_into", "b.animate.shift(UP), run_time=3, rate_func=rush_from",
+                                  "MoveAlongPath(b, c), run_time=2, rate_func=linear", "b.animate(rate_func=linear).shift(UP), c.animate.shift(RIGHT), run_time=0.5"};
+        for (const QString &one : firsts)
+            for (const QString &two : seconds) {
+                const QString text = scene("a = Circle()\nb = Square()\nc = Circle(radius=2)\nself.add(a, b, c)\nself.play(" + one + ")\nself.play(" + two + ")");
+                const Scene apart = Scene::read(text);
+                const Edit edit = Editor(text, apart).joinPrevious(5);
+                QVERIFY2(edit.error.isEmpty(), qPrintable(one + " | " + two));
+                const Scene joined = Scene::read(edit.applied(text));
+                QCOMPARE(joined.duration, std::max(apart.steps[4].duration, apart.steps[5].duration));
+                for (double time = 0; time < 3; time += 0.2) {
+                    if (time < apart.steps[4].duration)
+                        QVERIFY2(near(center(joined, "a", time), center(apart, "a", time)), qPrintable(edit.applied(text)));
+                    if (time < apart.steps[5].duration)
+                        QVERIFY2(near(center(joined, "b", time), center(apart, "b", apart.steps[5].begin + time)), qPrintable(edit.applied(text)));
+                }
+            }
+    }
+
+    void joinsNothingThatWouldEndElsewhere() {
+        const QString text = scene("axes = Axes()\nself.add(axes)\nself.play(axes.animate.move_to([1, 1, 0]))\ng = axes.plot(lambda x: x)\nself.play(Create(g))");
+        QVERIFY(!Editor(text, Scene::read(text)).joinPrevious(4).error.isEmpty());
+    }
+
+    void movesALabelThatCameAlongAPath() {
+        const QString text = scene("d = Dot().move_to([0, 2, 0])\nc = Circle()\nl = Dot()\nself.add(c, d, l)\nself.play(l.animate.move_to(c.get_start()))\nself.play(MoveAlongPath(l, c, rate_func=lambda t: smooth(t) * 0.5))\nl.add_updater(lambda m: m.move_to(d.get_center() + [-1, -2, 0]))");
+        const Scene s = Scene::read(text);
+        const Scene moved = Scene::read(Editor(text, s).place("l", {3, 1}, 2, false).applied(text));
+        QVERIFY(near(center(moved, "l", 2), {3, 1}));
+        QVERIFY(near(center(moved, "l", 1), center(s, "l", 1)));
+    }
+
+    void movesALabelOnACorner() {
+        for (const QString at : {"get_corner(UR)", "get_top()", "get_center()", "get_right()"}) {
+            const QString text = scene("d = Square()\nl = Dot().move_to(d." + at + " + [0.5, 0.5, 0])\nself.add(d, l)\nl.add_updater(lambda m: m.move_to(d." + at + " + [0.5, 0.5, 0]))\nself.play(d.animate.shift(RIGHT))");
+            const Scene s = Scene::read(text);
+            for (const double time : {0.0, 1.0}) {
+                const QPointF to = center(s, "l", time) + QPointF(0.1, -0.3);
+                const Scene moved = Scene::read(Editor(text, s).place("l", to, time, false).applied(text));
+                QVERIFY2(near(center(moved, "l", time), to), qPrintable(at));
+            }
+            // And it goes along with the square, corner or not.
+            const QString along = Editor(text, s).withFollowers(Editor(text, s).place("d", {-2, 0}, 0, false)).applied(text);
+            QVERIFY2(near(center(Scene::read(along), "l", 0), center(s, "l", 0) + QPointF(-2, 0)), qPrintable(at));
+        }
+    }
+
+    void stretchesOneWay() {
+        const Scene s = Scene::read(scene("a = Rectangle(width=2, height=1)\nself.add(a)\nself.play(a.animate.stretch(2, 0))\nself.play(a.animate.stretch(3, 1))"));
+        QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        const QRectF box = s.at(2).objects.value("a").bounds();
+        QVERIFY(std::abs(box.width() - 4) < 0.01 && std::abs(box.height() - 3) < 0.01);
     }
 };
 

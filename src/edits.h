@@ -34,10 +34,14 @@ public:
 
     static QString starter();
     static QString number(double value);
+    // Short if `size` times as much comes out right, else as long as it takes.
+    static QString exactly(double value, double size = 1);
     // What turns one text into the other, as one change of what differs.
     static Edit between(const QString &before, const QString &after);
     // The opacity or width given to set_fill() or set_stroke(), by name or place.
     static const Py::Node *styleArgument(const Py::Node &call, const QString &key);
+    // The one that holds after all of a chain.
+    static const Py::Node *lastStyle(const Py::Node &chain, const QString &method, const QString &key);
 
     Edit addObject(const QString &kind, QPointF at, double time) const;
     Edit addWait(double time) const;
@@ -49,7 +53,10 @@ public:
     // `animated` they add, or extend, an animation that ends there.
     Edit place(const QString &name, QPointF to, double time, bool animated) const;
     // Across and up; where a shape has one size, or turned, the larger counts.
-    Edit resize(const QString &name, double across, double up, double time, bool animated) const;
+    // `exact` is for a size that was typed: a drag's is kept short.
+    Edit resize(const QString &name, double across, double up, double time, bool animated, bool exact = false) const;
+    // Its width (0) or height (1) alone, from here on.
+    Edit stretch(const QString &name, double factor, int way, double time) const;
     Edit turn(const QString &name, double degrees, double time, bool animated) const;
     Edit paint(const QString &name, const QString &color, double time, bool animated) const;
 
@@ -66,7 +73,14 @@ public:
     Edit detach(const QString &name, double time) const;
 
     // A constructor's size as the scaling since has made it.
-    double scaled(const QString &name, double time) const;
+    // How many times the size it was made with it has by then: of the one side
+    // of it, for a width or a height.
+    double scaled(const QString &name, double time, const QString &key = {}) const;
+    bool isTurned(const QString &name, double time) const;
+    // Whether `scaled()` can tell: not once it was fitted to a width, or became another.
+    bool isMeasured(const QString &name, double time) const;
+    // Whether a graph goes where its axes go, with no move of its own by then.
+    bool isOnAxes(const QString &graph, double time) const;
     // How filled it is or how thick its outline, as `method` sets it.
     Edit style(const QString &name, const QString &method, const QString &key, double value, double time, bool animated) const;
 
@@ -88,7 +102,8 @@ public:
     // Copies of these as they are at `time`, a little aside. `made` gets the
     // copies' names.
     Edit duplicate(const QStringList &names, double time, QStringList *made) const;
-    Edit removeObjects(const QStringList &names) const;
+    // What was attached to them, or went along them, stays where it is at `time`.
+    Edit removeObjects(const QStringList &names, double time = 1e300) const;
 
     Edit setDuration(int step, double seconds) const;
     Edit setAnimation(int step, int animation, const QString &kind) const;
@@ -130,6 +145,20 @@ private:
     bool mentions(int start, int end, const QString &name) const;
     bool names(const Py::Node &node, const QString &name) const;
     bool uses(const Step &step, const QString &name) const;
+    // The object as it would be at `time`, or when the edit's own animation ends.
+    Object outcome(const Edit &edit, const QString &name, double time) const;
+    // One more call on whatever changed it last, which nothing undoes.
+    Edit append(const QString &name, const QString &call, double time) const;
+    // place() and so on, going by the code alone: what comes later in it can
+    // still move the object on, or change it back.
+    Edit placed(const QString &name, QPointF to, double time, bool animated) const;
+    Edit resized(const QString &name, double across, double up, double time, bool animated, bool exact) const;
+    Edit turned(const QString &name, double degrees, double time, bool animated) const;
+    Edit painted(const QString &name, const QString &color, double time) const;
+    // Graphs that moved together with their axes, put back on them.
+    Edit withGraphs(const Edit &edit) const;
+    // An argument of one animation in a play(), which there would be for all.
+    static Edit::Piece given(const Animation &animation, const QString &key, const QString &value);
     // Corrects whatever placed it last.
     Edit settle(const QString &name, QPointF to, double time) const;
     int timedBeside(int step, int direction) const;

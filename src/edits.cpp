@@ -1,5 +1,7 @@
 #include "edits.h"
 
+#include "colors.h"
+
 #include <QRegularExpression>
 #include <cmath>
 #include <optional>
@@ -71,29 +73,18 @@ QString along(const QString &name, const QString &path, bool loop, double from, 
     return start + ", rate_func=lambda t: " + (loop ? '(' + sum + ") % 1" : sum) + ')';
 }
 
-// The point written as [x, y, 0], if it is plain numbers.
-std::optional<QPointF> pointOf(const Node &node) {
-    double at[2] = {};
-    for (int i = 0; i < 2; ++i) {
-        const Node *each = node.kind == Node::List && node.children.size() > i ? &node.children[i] : nullptr;
-        const bool minus = each && each->kind == Node::Unary && each->text == "-";
-        if (minus)
-            each = &each->children[0];
-        if (!each || each->kind != Node::Number)
-            return {};
-        at[i] = minus ? -each->number : each->number;
-    }
-    return QPointF(at[0], at[1]);
+bool looksLike(const Object &a, const Object &b) {
+    return std::equal(a.parts.begin(), a.parts.end(), b.parts.begin(), b.parts.end(), [](const Part &one, const Part &two) {
+        return one.stroke == two.stroke && one.fill == two.fill && std::abs(one.fillOpacity - two.fillOpacity) < 0.005 && std::abs(one.strokeOpacity - two.strokeOpacity) < 0.005 && std::abs(one.strokeWidth - two.strokeWidth) < 0.005;
+    });
 }
 
-// How far from the other an updater keeps what it moves.
-std::optional<QPointF> offsetOf(const Node &updater) {
-    const Node *to = !updater.children.isEmpty() && updater.children[0].isMethodCall() ? updater.children[0].positional().value(0) : nullptr;
-    if (!to)
+// Where an updater puts what it moves, if it is one the canvas can write.
+std::optional<QPointF> aimOf(const World &world, const Node &updater) {
+    const Node *body = updater.children.isEmpty() ? nullptr : &updater.children[0];
+    if (!body || !body->isMethodCall() || body->children[0].text != "move_to" || body->children.size() != 2 || body->positional().size() != 1)
         return {};
-    if (to->kind == Node::Binary && to->text == "+" && to->children[1].kind == Node::List)
-        return pointOf(to->children[1]);
-    return to->isMethodCall() && to->children[0].text == "get_center" && updater.children[0].children[0].text == "move_to" ? std::optional(QPointF()) : std::nullopt;
+    return pointIn(world, *body->positional()[0]);
 }
 
 double distance(QPointF a, QPointF b) { return std::hypot(a.x() - b.x(), a.y() - b.y()); }
@@ -125,6 +116,14 @@ QString Editor::number(double value) {
     return QString::number(rounded == 0 ? 0 : rounded, 'f', 2).remove(QRegularExpression("\\.?0+$"));
 }
 
+QString Editor::exactly(double value, double size) {
+    const QString brief = number(value);
+    if (value == 0 || (brief.toDouble() != 0 && std::abs(brief.toDouble() - value) * size < 5e-4))
+        return brief;
+    const int places = std::max(4, 4 - int(std::floor(std::log10(std::abs(value)))));
+    return QString::number(value, 'f', places).remove(QRegularExpression("\\.?0+$"));
+}
+
 Edit Editor::refuse(const QString &why) {
     Edit edit;
     edit.error = why;
@@ -150,7 +149,7 @@ const Animation *Editor::ride(const QString &name, double time, const Step **whe
         if (step.kind != Step::Play)
             continue;
         for (const Animation &animation : step.animations) {
-            if (animation.target != name)
+            if (animation.target != name || returns(step, animation))
                 continue;
             if (animation.kind == "MoveAlongPath") {
                 found = &animation;
@@ -236,6 +235,31 @@ const Node *Editor::styleArgument(const Node &call, const QString &key) {
     return call.positional().value(place);
 }
 
+const Node *Editor::lastStyle(const Node &chain, const QString &method, const QString &key) {
+    const Node *last = nullptr;
+    for (const Node *call : chainCalls(chain))
+        if (call->children[0].text == method)
+            if (const Node *given = styleArgument(*call, key))
+                last = given;
+    return last;
+}
+
+Object Editor::outcome(const Edit &edit, const QString &name, double time) const {
+    const Scene after = Scene::read(edit.applied(s), m_scene.name, m_scene.which);
+    return after.at(edit.time >= 0 ? edit.time : time).objects.value(name);
+}
+
+Edit Editor::append(const QString &name, const QString &call, double time) const {
+    const QList<Site> all = sites(name, time);
+    for (int i = int(all.size()) - 1; i >= 0; --i)
+        if (!lastCall(all[i].chain, "add_updater")) {
+            Edit edit;
+            edit.pieces = {{all[i].chain->end, 0, '.' + call}};
+            return edit;
+        }
+    return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+}
+
 QString Editor::argumentList(const QList<const Node *> &arguments) const {
     QStringList texts;
     for (const Node *argument : arguments)
@@ -255,8 +279,9 @@ QList<Editor::Site> Editor::sites(const QString &name, double time) const {
         } else if (step.name == name && step.kind == Step::Change) {
             found << Site{&step, &step.node};
         } else if (step.kind == Step::Play) {
+            // What went there and back changed nothing.
             for (const Animation &animation : step.animations)
-                if (animation.kind == "animate" && animation.target == name)
+                if (animation.kind == "animate" && animation.target == name && !returns(step, animation))
                     found << Site{&step, &animation.node};
         }
     }
@@ -538,11 +563,54 @@ Edit Editor::detach(const QString &name, double time) const {
     return edit;
 }
 
-double Editor::scaled(const QString &name, double time) const {
+bool Editor::isTurned(const QString &name, double time) const {
+    for (const Site &site : sites(name, time))
+        if (lastCall(site.chain, "rotate"))
+            return true;
+    for (const Step &step : m_scene.steps)
+        for (const Animation &animation : step.animations)
+            if (step.begin < time - instant && animation.target == name && (animation.kind == "Rotate" || animation.kind == "Rotating") && !returns(step, animation))
+                return true;
+    return false;
+}
+
+bool Editor::isMeasured(const QString &name, double time) const {
+    static const QStringList fits{"scale_to_fit_width", "scale_to_fit_height", "set_width", "set_height", "match_width", "match_height", "become", "set"};
+    for (const Site &site : sites(name, time))
+        for (const Node *call : chainCalls(*site.chain))
+            if (const QString &method = call->children[0].text; fits.contains(method) || (method == "scale" && (call->positional().size() != 1 || call->positional()[0]->kind != Node::Number)))
+                return false;
+    for (const Step &step : m_scene.steps)
+        for (const Animation &animation : step.animations)
+            if (step.begin < time - instant && animation.target == name && animation.kind == "Transform" && !returns(step, animation))
+                return false;
+    return true;
+}
+
+bool Editor::isOnAxes(const QString &graph, double time) const {
+    const Step *made = m_scene.definition(graph, time);
+    const Node *root = made ? chainRoot(made->node) : nullptr;
+    if (!root || !isPlot(*root))
+        return false;
+    for (const Site &site : sites(graph, time)) {
+        const auto calls = chainCalls(*site.chain);
+        if (site.step != made && site.step->kind == Step::Change && std::any_of(calls.begin(), calls.end(), [](const Node *call) { return places(call->children[0].text); }))
+            return false;
+    }
+    // Neither has gone anywhere without the other since it was made.
+    const QString axes = root->children[0].children[0].text;
+    const World then = m_scene.at(made->begin), now = m_scene.at(time);
+    return distance(then.objects.value(graph).center() - then.objects.value(axes).center(), now.objects.value(graph).center() - now.objects.value(axes).center()) < 0.03;
+}
+
+double Editor::scaled(const QString &name, double time, const QString &key) const {
+    const int way = key == "width" || key == "x_length" ? 0 : key == "height" || key == "y_length" ? 1 : -1;
     double factor = 1;
     for (const Site &site : sites(name, time))
         for (const Node *call : chainCalls(*site.chain))
             if (call->children[0].text == "scale" && call->positional().size() == 1 && call->positional()[0]->kind == Node::Number)
+                factor *= call->positional()[0]->number;
+            else if (call->children[0].text == "stretch" && call->positional().size() == 2 && call->positional()[0]->kind == Node::Number && call->positional()[1]->number == way)
                 factor *= call->positional()[0]->number;
     return factor > 0 ? factor : 1;
 }
@@ -552,14 +620,28 @@ Edit Editor::style(const QString &name, const QString &method, const QString &ke
         return animated(name, method, key + '=' + number(value), time);
     // What set it last is what to correct.
     const QList<Site> all = sites(name, time);
-    for (int i = int(all.size()) - 1; i >= 0; --i)
-        if (const Node *call = lastCall(all[i].chain, method))
-            if (const Node *old = styleArgument(*call, key)) {
-                Edit edit;
-                edit.pieces = {{old->start, old->end - old->start, number(value)}};
-                return edit;
-            }
-    return setArgument(name, method == "set_fill" ? "fill_opacity" : "stroke_width", number(value), time);
+    Edit edit;
+    for (int i = int(all.size()) - 1; i >= 0 && edit.pieces.isEmpty(); --i)
+        if (const Node *old = lastStyle(*all[i].chain, method, key))
+            edit.pieces = {{old->start, old->end - old->start, number(value)}};
+    if (edit.pieces.isEmpty())
+        edit = setArgument(name, method == "set_fill" ? "fill_opacity" : "stroke_width", number(value), time);
+    if (!edit.error.isEmpty())
+        return edit;
+    // Unless something else did since, such as set_opacity().
+    const auto is = [&](const Object &object) {
+        return !object.parts.isEmpty() && std::abs((method == "set_fill" ? object.parts[0].fillOpacity : object.parts[0].strokeWidth) - value) < 0.01;
+    };
+    const Object got = outcome(edit, name, time);
+    if (is(got))
+        return edit;
+    const Edit last = append(name, method + '(' + key + '=' + number(value) + ')', time);
+    if (!last.error.isEmpty())
+        return last;
+    const Object wanted = outcome(last, name, time);
+    if (looksLike(got, wanted) && !looksLike(got, m_scene.at(time).objects.value(name)))
+        return edit;
+    return is(wanted) || !looksLike(wanted, m_scene.at(time).objects.value(name)) ? last : refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
 }
 
 Edit Editor::follow(const QString &name, const QString &path, double time) const {
@@ -591,7 +673,7 @@ Edit Editor::bend(const QString &name, const QString &path, double time) const {
         if (step.kind != Step::Play || std::abs(step.finish() - time) > instant)
             continue;
         for (const Animation &animation : step.animations) {
-            if (animation.target != name || animation.kind != "animate")
+            if (animation.target != name || animation.kind != "animate" || returns(step, animation))
                 continue;
             const auto calls = chainCalls(animation.node);
             // An easing for the whole play() would go before the one written here.
@@ -628,28 +710,69 @@ Edit Editor::bend(const QString &name, const QString &path, double time) const {
 }
 
 Edit Editor::place(const QString &name, QPointF to, double time, bool animate) const {
+    const Edit edit = placed(name, to, time, animate);
+    // On its path it goes to the nearest place there is.
+    if (!edit.error.isEmpty() || edit.pieces.isEmpty() || (ride(name, time) && edit.animation.isEmpty()))
+        return edit;
+    const auto there = [&](const Edit &each) { return each.error.isEmpty() && distance(outcome(each, name, time).center(), to) < 0.015; };
+    if (there(edit))
+        return edit;
+    if (!m_scene.at(time).updaters.contains(name)) {
+        // A turn after it was placed moves the middle of what isn't even.
+        if (edit.animation.isEmpty())
+            if (const Edit beyond = placed(name, to * 2 - outcome(edit, name, time).center(), time, animate); there(beyond))
+                return beyond;
+        // Or something placed it since that isn't a call to correct.
+        if (const Edit last = animate ? Editor(s, m_scene, true).animated(name, "move_to", pointText(to), time) : append(name, "move_to(" + pointText(to) + ')', time); there(last))
+            return last;
+    }
+    return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+}
+
+Edit Editor::placed(const QString &name, QPointF to, double time, bool animate) const {
     if (const World world = m_scene.at(time); world.updaters.contains(name)) {
         const QString other = attachedTo(world, name);
         // Its place is how far from the other it is.
         const Node updater = world.updaters.value(name);
         const Node &body = updater.children[0];
         const Node *sum = body.isMethodCall() ? body.positional().value(0) : nullptr;
-        if (animate || !sum || sum->kind != Node::Binary || sum->text != "+" || sum->children[1].kind != Node::List)
+        // Its middle, or a corner or a side of it.
+        const auto from = sum && aimOf(world, updater) && sum->kind == Node::Binary && sum->text == "+" && sum->children[1].kind == Node::List ? pointIn(world, sum->children[0]) : std::nullopt;
+        if (animate || !from)
             return refuse(Texts::tr("%1 goes where %2 goes. Detach it to move it by itself.").arg(name, other));
         const Node &offset = sum->children[1];
         Edit edit;
+        // A turn after it was put there moves the middle of what isn't even.
+        const auto put = [&](QPointF at, const Step &step) {
+            const auto there = [&](const Edit &each) { return each.error.isEmpty() && distance(outcome(each, name, step.begin).center(), at) < 0.015; };
+            Edit way = settle(name, at, step.begin);
+            if (there(way))
+                return way;
+            if (way.error.isEmpty())
+                way = settle(name, at * 2 - outcome(way, name, step.begin).center(), step.begin);
+            // Brought there along a path, it is put in its place after that.
+            if (!there(way)) {
+                way = {};
+                way.pieces = {{lineStart(step.start), 0, m_scene.indent + name + ".move_to(" + pointText(at) + ")\n"}};
+            }
+            return way;
+        };
         // Where it was put before that goes along, or it would jump there. It
         // is all that shows, too, until something plays.
         for (const Step &step : m_scene.steps)
             if (step.kind == Step::Change && step.name == name && lastCall(&step.node, "add_updater") && step.begin <= time + instant) {
                 const World then = m_scene.at(step.begin);
-                const QPointF own = then.objects.value(name).center(), from = then.objects.value(other).center();
-                if (const auto old = pointOf(offset); old && distance(own, from + *old) < 0.02)
-                    edit = settle(name, from + to - world.objects.value(other).center(), step.begin);
+                const auto base = pointIn(then, sum->children[0]);
+                const auto aim = aimOf(then, updater), now = aimOf(world, updater);
+                // Not at its place beside the other yet, nothing has played since.
+                if (now && distance(world.objects.value(name).center(), *now) > 0.02)
+                    edit = put(to, step);
+                else if (aim && base && distance(then.objects.value(name).center(), *aim) < 0.02)
+                    edit = put(*base + to - *from, step);
             }
         if (!edit.error.isEmpty())
             edit = {};
-        edit.pieces << Edit::Piece{offset.start, offset.end - offset.start, pointText(to - world.objects.value(other).center())};
+        edit.pieces << Edit::Piece{offset.start, offset.end - offset.start, pointText(to - *from)};
         return edit;
     }
     const Step *riding = nullptr;
@@ -668,9 +791,59 @@ Edit Editor::place(const QString &name, QPointF to, double time, bool animate) c
     return settle(name, to, time);
 }
 
-Edit Editor::withFollowers(const Edit &edit) const {
-    if (!edit.error.isEmpty() || edit.pieces.isEmpty())
+Edit Editor::withGraphs(const Edit &edit) const {
+    struct Pair {
+        const Step *step;
+        const Node *move;
+        QString graph, axes;
+    };
+    const auto pairs = [](const Scene &scene) {
+        QList<Pair> all;
+        for (const Step &step : scene.steps)
+            for (const Animation &animation : step.animations) {
+                const Step *made = animation.kind == "animate" ? scene.definition(animation.target, step.begin) : nullptr;
+                const Node *root = made ? chainRoot(made->node) : nullptr, *move = lastCall(&animation.node, "move_to");
+                if (!root || !isPlot(*root) || !move || move->positional().size() != 1)
+                    continue;
+                const QString axes = root->children[0].children[0].text;
+                if (std::any_of(step.animations.begin(), step.animations.end(), [&](const Animation &each) { return each.kind == "animate" && each.target == axes; }))
+                    all << Pair{&step, move->positional()[0], animation.target, axes};
+            }
+        return all;
+    };
+    const QList<Pair> before = pairs(m_scene);
+    QString text = edit.applied(s);
+    bool changed = false;
+    for (int i = 0; i < before.size(); ++i) {
+        const Scene now = Scene::read(text, m_scene.name, m_scene.which);
+        const QList<Pair> after = pairs(now);
+        if (after.size() != before.size())
+            break;
+        const Pair &old = before[i], &pair = after[i];
+        const auto middle = [](const World &world, const QString &name) { return world.objects.value(name).center(); };
+        const World a = m_scene.at(old.step->begin), b = m_scene.at(old.step->finish()), c = now.at(pair.step->begin), d = now.at(pair.step->finish());
+        // Not one that went its own way, or was sent it just now.
+        if (distance(middle(a, old.graph) - middle(a, old.axes), middle(b, old.graph) - middle(b, old.axes)) > 0.03)
+            continue;
+        const QPointF from = middle(c, pair.graph) - middle(c, pair.axes);
+        if (distance(from, middle(d, pair.graph) - middle(d, pair.axes)) < 0.015
+            || (distance(middle(a, old.graph), middle(c, pair.graph)) < 0.005 && distance(middle(a, old.axes), middle(c, pair.axes)) < 0.005 && distance(middle(b, old.axes), middle(d, pair.axes)) < 0.005))
+            continue;
+        text.replace(pair.move->start, pair.move->end - pair.move->start, pointText(middle(d, pair.axes) + from));
+        changed = true;
+    }
+    if (!changed)
         return edit;
+    Edit all = between(s, text);
+    all.time = edit.time;
+    all.name = edit.name;
+    return all;
+}
+
+Edit Editor::withFollowers(const Edit &made) const {
+    if (!made.error.isEmpty() || made.pieces.isEmpty())
+        return made;
+    const Edit edit = withGraphs(made);
     const auto attaching = [](const Scene &scene) {
         QList<int> all;
         for (int i = 0; i < scene.steps.size(); ++i)
@@ -690,15 +863,14 @@ Edit Editor::withFollowers(const Edit &edit) const {
             break;
         const Step &old = m_scene.steps[before[i]], &step = now.steps[after[i]];
         const World was = m_scene.at(old.begin), is = now.at(step.begin);
-        const QString other = attachedTo(is, step.name);
-        if (other.isEmpty() || !was.updaters.contains(step.name))
+        if (!is.updaters.contains(step.name) || !was.updaters.contains(step.name))
             continue;
-        const QPointF by = is.objects.value(other).center() - was.objects.value(other).center();
-        const QPointF own = is.objects.value(step.name).center();
+        const auto aim = aimOf(was, was.updaters.value(step.name)), then = aimOf(is, is.updaters.value(step.name));
         // Its place before was one of its own, if it jumps from there.
-        const auto offset = offsetOf(is.updaters.value(step.name));
-        if (!offset || distance(was.objects.value(step.name).center(), was.objects.value(other).center() + *offset) > 0.02)
+        if (!aim || !then || distance(was.objects.value(step.name).center(), *aim) > 0.02)
             continue;
+        const QPointF by = *then - *aim;
+        const QPointF own = is.objects.value(step.name).center();
         // Unless it was moved, too.
         if (distance(by, {}) < 0.005 || distance(own, was.objects.value(step.name).center()) > 0.005)
             continue;
@@ -749,7 +921,50 @@ Edit Editor::settle(const QString &name, QPointF to, double time) const {
     return edit;
 }
 
-Edit Editor::resize(const QString &name, double across, double up, double time, bool animate) const {
+Edit Editor::resize(const QString &name, double across, double up, double time, bool animate, bool exact) const {
+    Edit edit = resized(name, across, up, time, animate, exact);
+    if (animate || !edit.error.isEmpty())
+        return edit;
+    const Object was = m_scene.at(time).objects.value(name);
+    const double factor = std::abs(std::log(across)) > std::abs(std::log(up)) ? across : up;
+    const bool sides = (was.kind == "Rectangle" || was.kind == "Ellipse" || was.kind == "Axes") && !isTurned(name, time);
+    const Edit last = append(name, sides && across != up ? "stretch(" + exactly(across, 100) + ", 0).stretch(" + exactly(up, 100) + ", 1)" : "scale(" + exactly(factor, 100) + ')', time);
+    if (!last.error.isEmpty())
+        return edit;
+    const auto alike = [](const Object &a, const Object &b) {
+        const QRectF one = a.bounds(), two = b.bounds();
+        // Text comes in whole sizes, and nothing smaller than one can see.
+        const double by = a.kind == "Text" || a.kind == "MathTypst" ? 0.15 : 0.03;
+        // The marks on axes stay as long as they are.
+        const double least = a.kind == "Axes" ? 0.25 : 0.005;
+        return std::abs(one.width() - two.width()) < least + by * two.width() && std::abs(one.height() - two.height()) < least + by * two.height();
+    };
+    const Object wanted = outcome(last, name, time);
+    Object got = outcome(edit, name, time);
+    // Something gave it its size since.
+    if (std::abs(factor - 1) > 0.05 && alike(got, was) && alike(wanted, was))
+        return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+    if (!alike(got, wanted) && std::min(got.bounds().width(), got.bounds().height()) > 0.05) {
+        edit = last;
+        got = wanted;
+    }
+    // Its middle stays, which for what isn't even takes another place.
+    const Node *put = nullptr;
+    for (const Site &site : sites(name, time))
+        for (const Node *call : chainCalls(*site.chain))
+            if (places(call->children[0].text))
+                put = call;
+    const QPointF by = was.center() - got.center();
+    if (put && put->children[0].text == "move_to" && distance(by, {}) > 0.015 && !ride(name, time) && !m_scene.at(time).updaters.contains(name)) {
+        Edit both = edit;
+        both.pieces << settle(name, was.center() + by, time).pieces;
+        if (distance(outcome(both, name, time).center(), was.center()) < 0.015)
+            return both;
+    }
+    return edit;
+}
+
+Edit Editor::resized(const QString &name, double across, double up, double time, bool animate, bool exact) const {
     const double factor = std::abs(std::log(across)) > std::abs(std::log(up)) ? across : up;
     const QList<Site> all = sites(name, time);
     const Node *root = all.isEmpty() ? nullptr : chainRoot(*all[0].chain);
@@ -761,16 +976,15 @@ Edit Editor::resize(const QString &name, double across, double up, double time, 
             if (correctable(*site.step, time))
                 if (const Node *call = plain(lastCall(site.chain, "scale")))
                     whole *= call->positional()[0]->number;
-        return animated(name, "scale", number(whole), time);
+        // Scaled by nothing it would be gone for good.
+        return animated(name, "scale", exact || number(whole) == "0" ? exactly(whole, 100) : number(whole), time);
     }
     static const QHash<QString, QStringList> sizes{
         {"Circle", {"radius"}},   {"Dot", {"radius"}},          {"Square", {"side_length"}}, {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"outer_radius"}},   {"Text", {"font_size"}},     {"MathTypst", {"font_size"}},
         {"Ellipse", {"width", "height"}},   {"Axes", {"x_length", "y_length"}},
     };
-    bool turned = false;
-    for (const Site &site : all)
-        turned |= lastCall(site.chain, "rotate") != nullptr;
+    const bool turned = isTurned(name, time);
     Edit edit;
     const QStringList keys = sizes.value(root->children[0].text);
     for (const QString &key : keys) {
@@ -779,7 +993,9 @@ Edit Editor::resize(const QString &name, double across, double up, double time, 
             continue;
         const double value = key == "font_size" ? std::max(1.0, std::round(node->number * factor))
             : std::max(0.02, node->number * (turned || keys.size() < 2 ? factor : key == "width" || key == "x_length" ? across : up));
-        edit.pieces << Edit::Piece{node->start, node->end - node->start, number(value)};
+                // Two decimals are too few for a small dot.
+        const QString brief = number(value);
+        edit.pieces << Edit::Piece{node->start, node->end - node->start, std::abs(brief.toDouble() - value) < 0.01 * value ? brief : exactly(value, 100)};
     }
     if (!edit.pieces.isEmpty() && edit.pieces.size() == keys.size())
         return edit;
@@ -787,14 +1003,65 @@ Edit Editor::resize(const QString &name, double across, double up, double time, 
     const Node *call = plain(lastCall(all[0].chain, "scale"));
     if (call) {
         const Node *old = call->positional()[0];
-        edit.pieces = {{old->start, old->end - old->start, number(old->number * factor)}};
+        edit.pieces = {{old->start, old->end - old->start, exactly(old->number * factor, 0.01)}};
     } else {
-        edit.pieces = {{all[0].chain->end, 0, ".scale(" + number(factor) + ')'}};
+        edit.pieces = {{all[0].chain->end, 0, ".scale(" + exactly(factor, 0.01) + ')'}};
     }
     return edit;
 }
 
+Edit Editor::stretch(const QString &name, double factor, int way, double time) const {
+    const auto text = [way](double by) { return exactly(by, 100) + ", " + QString::number(way); };
+    for (const Site &site : sites(name, time)) {
+        if (!correctable(*site.step, time))
+            continue;
+        for (const Node *call : chainCalls(*site.chain))
+            if (const auto given = call->positional(); call->children[0].text == "stretch" && given.size() == 2 && given[0]->kind == Node::Number && given[1]->kind == Node::Number && given[1]->number == way) {
+                Edit edit;
+                edit.pieces = {{given[0]->start, given[1]->end - given[0]->start, text(given[0]->number * factor)}};
+                return edit;
+            }
+        Edit edit;
+        edit.pieces = {{site.chain->end, 0, ".stretch(" + text(factor) + ')'}};
+        return edit;
+    }
+    return animated(name, "stretch", text(factor), time);
+}
+
 Edit Editor::turn(const QString &name, double by, double time, bool animate) const {
+    const Edit edit = turned(name, by, time, animate);
+    if (animate || !edit.error.isEmpty())
+        return edit;
+    const Object was = m_scene.at(time).objects.value(name);
+    // Turned before it was stretched, it would come out of shape.
+    const auto done = [&](const Edit &each) {
+        const Object is = outcome(each, name, time);
+        if (is.parts.size() != was.parts.size())
+            return false;
+        const QTransform around = QTransform().rotate(by);
+        const double close = 0.02 + 0.01 * std::max(was.bounds().width(), was.bounds().height());
+        std::optional<QPointF> off;
+        for (int i = 0; i < is.parts.size(); ++i) {
+            const QPainterPath from = around.map(was.parts[i].path), &to = is.parts[i].path;
+            if (from.elementCount() != to.elementCount())
+                return false;
+            for (int j = 0; j < to.elementCount(); ++j) {
+                const QPointF apart = QPointF(to.elementAt(j)) - QPointF(from.elementAt(j));
+                if (!off)
+                    off = apart;
+                if (distance(*off, apart) > close)
+                    return false;
+            }
+        }
+        return true;
+    };
+    if (done(edit))
+        return edit;
+    const Edit last = append(name, "rotate(" + number(by) + " * DEGREES)", time);
+    return !last.error.isEmpty() || done(last) ? last : refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+}
+
+Edit Editor::turned(const QString &name, double by, double time, bool animate) const {
     const QList<Site> all = sites(name, time);
     if (all.isEmpty() || !chainRoot(*all[0].chain))
         return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
@@ -824,6 +1091,23 @@ Edit Editor::turn(const QString &name, double by, double time, bool animate) con
 Edit Editor::paint(const QString &name, const QString &color, double time, bool animate) const {
     if (animate)
         return animated(name, "set_color", color, time);
+    const Edit edit = painted(name, color, time);
+    const Edit last = append(name, "set_color(" + color + ')', time);
+    if (!edit.error.isEmpty() || !last.error.isEmpty())
+        return edit;
+    // A fill or an outline colored since would keep its color.
+    const Object was = m_scene.at(time).objects.value(name), wanted = outcome(last, name, time);
+    if (looksLike(outcome(edit, name, time), wanted) && !looksLike(wanted, was))
+        return edit;
+    if (!looksLike(wanted, was))
+        return last;
+    // As it was: of this color already, or made another by later code.
+    const QColor is = manimColor(color);
+    const bool already = !is.isValid() || std::any_of(was.parts.begin(), was.parts.end(), [&](const Part &part) { return part.stroke == is || part.fill == is; });
+    return already ? edit : refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
+}
+
+Edit Editor::painted(const QString &name, const QString &color, double time) const {
     const QList<Site> all = sites(name, time);
     for (int i = int(all.size()) - 1; i >= 0; --i)
         if (const Node *call = lastCall(all[i].chain, "set_color"); call && call->positional().size() == 1) {
@@ -869,7 +1153,21 @@ Edit Editor::setArgument(const QString &name, const QString &key, const QString 
     return edit;
 }
 
-Edit Editor::removeObjects(const QStringList &names) const {
+Edit Editor::removeObjects(const QStringList &names, double time) const {
+    const World world = m_scene.at(time);
+    // What goes where one of these goes, or went along one.
+    QStringList left;
+    for (auto each = world.objects.begin(); each != world.objects.end(); ++each) {
+        const QStringList by = carriedBy(world, each.key());
+        if (!names.contains(each.key()) && std::any_of(by.begin(), by.end(), [&](const QString &name) { return names.contains(name); }))
+            left << each.key();
+    }
+    for (const Step &step : m_scene.steps)
+        for (const Animation &animation : step.animations)
+            if (const auto given = animation.node.positional(); step.begin < time - instant && animation.kind == "MoveAlongPath" && given.size() > 1 && names.contains(given[1]->text) && !names.contains(animation.target))
+                left << animation.target;
+    left.removeDuplicates();
+    int played = 0;
     Edit edit;
     const auto touched = [&](const Node &node) {
         return std::any_of(names.begin(), names.end(), [&](const QString &name) { return this->names(node, name); });
@@ -882,8 +1180,10 @@ Edit Editor::removeObjects(const QStringList &names) const {
     for (const Step &step : m_scene.steps) {
         const auto used = std::find_if(names.begin(), names.end(), [&](const QString &name) { return uses(step, name); });
         const QString name = used == names.end() ? QString() : *used;
+        const bool past = step.timed() && step.finish() <= time + instant;
         if (name.isEmpty()) {
             ++kept;
+            played += past;
             continue;
         }
         // What was attached to it stays, by itself.
@@ -919,6 +1219,7 @@ Edit Editor::removeObjects(const QStringList &names) const {
                 continue;
             }
             ++kept;
+            played += past;
             const int open = step.node.children[0].end + 1, close = step.node.close;
             edit.pieces << Edit::Piece{open, close - open, stay.join(", ")};
         } else {
@@ -928,7 +1229,27 @@ Edit Editor::removeObjects(const QStringList &names) const {
     // Python needs something in construct().
     if (kept == 0 && !edit.pieces.isEmpty())
         edit.pieces.first().text = m_scene.indent + "pass\n";
-    return edit;
+    // Those stay where they are, at the same step as now.
+    QString text = edit.applied(s);
+    bool changed = false;
+    for (const QString &name : std::as_const(left)) {
+        const Scene now = Scene::read(text, m_scene.name, m_scene.which);
+        double then = 0;
+        int count = 0;
+        for (const Step &step : now.steps)
+            if (step.timed() && ++count <= played)
+                then = step.finish();
+        const QPointF at = world.objects.value(name).center();
+        const World after = now.at(then);
+        if (!after.objects.contains(name) || distance(after.objects.value(name).center(), at) < 0.015)
+            continue;
+        const Edit stay = Editor(text, now).place(name, at, then, false);
+        if (!stay.error.isEmpty() || stay.pieces.isEmpty())
+            continue;
+        text = stay.applied(text);
+        changed = true;
+    }
+    return changed ? between(s, text) : edit;
 }
 
 Edit Editor::duplicate(const QStringList &names, double time, QStringList *made) const {
@@ -986,7 +1307,7 @@ Edit Editor::duplicate(const QStringList &names, double time, QStringList *made)
             if ((step.kind == Step::Define || step.kind == Step::Change) && step.name == name)
                 add(step.node);
             for (const Animation &animation : step.animations) {
-                if (animation.target != name || pace(i) == "there_and_back")
+                if (animation.target != name || returns(step, animation))
                     continue;
                 const auto given = animation.node.positional();
                 if (animation.kind == "animate") {
@@ -1046,6 +1367,24 @@ QString Editor::pace(int index) const {
     return all;
 }
 
+Edit::Piece Editor::given(const Animation &animation, const QString &key, const QString &value) {
+    const Node *at = &animation.node;
+    // name.animate or name.animate(…), under the methods.
+    if (animation.kind == "animate")
+        while (at->text != "animate" || at->kind != Node::Attribute) {
+            if (at->kind == Node::Call && at->children[0].kind == Node::Attribute && at->children[0].text == "animate")
+                break;
+            at = &at->children[0];
+        }
+    if (at->kind != Node::Call)
+        return {at->end, 0, '(' + key + '=' + value + ')'};
+    if (const Node *old = at->argument(key))
+        return {old->start, old->end - old->start, value};
+    if (at->children.size() > 1)
+        return {at->children.last().end, 0, ", " + key + '=' + value};
+    return {at->close, 0, key + '=' + value};
+}
+
 Edit Editor::setPace(int index, const QString &easing) const {
     const Step &step = m_scene.steps[index];
     if (easing == "there_and_back" && !std::all_of(step.animations.begin(), step.animations.end(), canReturn))
@@ -1065,22 +1404,8 @@ Edit Editor::setPace(int index, const QString &easing) const {
             continue;
         if (const Node *old = easingOf(animation)) {
             edit.pieces << Edit::Piece{old->start, old->end - old->start, easing};
-        } else if (animation.kind != "animate") {
-            edit.pieces << Edit::Piece{animation.node.children.last().end, 0, ", rate_func=" + easing};
         } else {
-            // name.animate or name.animate(…), under the methods.
-            const Node *at = &animation.node;
-            while (at->text != "animate" || at->kind != Node::Attribute) {
-                if (at->kind == Node::Call && at->children[0].kind == Node::Attribute && at->children[0].text == "animate")
-                    break;
-                at = &at->children[0];
-            }
-            if (at->kind == Node::Call && at->children.size() > 1)
-                edit.pieces << Edit::Piece{at->children.last().end, 0, ", rate_func=" + easing};
-            else if (at->kind == Node::Call)
-                edit.pieces << Edit::Piece{at->close, 0, "rate_func=" + easing};
-            else
-                edit.pieces << Edit::Piece{at->end, 0, "(rate_func=" + easing + ')'};
+            edit.pieces << given(animation, "rate_func", easing);
         }
     }
     return checked(edit, Texts::tr("%1 is made by code the canvas can't change").arg("self.play()"));
@@ -1196,28 +1521,69 @@ Edit Editor::joinPrevious(int index) const {
     if (before < 0 || step.kind != Step::Play || m_scene.steps[before].kind != Step::Play)
         return refuse(Texts::tr("There is no animation before this one to play it with"));
     const Step &previous = m_scene.steps[before];
-    QList<const Node *> arguments = previous.node.positional() + step.node.positional();
+    // Each goes on as long and with the easing it had: what a play() gives all
+    // of its animations goes to each, unless both plays give the same.
+    QStringList arguments;
+    QList<Edit::Piece> own[2];
+    const Step *plays[] = {&previous, &step};
+    const auto written = [&](const Node *node) { return node ? s.mid(node->start, node->end - node->start) : QString(); };
+    QStringList shared;
+    for (const QString &key : {QString("run_time"), QString("rate_func")}) {
+        const QString one = written(previous.node.argument(key)), two = written(step.node.argument(key));
+        if (one == two) {
+            if (!one.isEmpty())
+                shared << key + '=' + one;
+            continue;
+        }
+        for (int i = 0; i < 2; ++i) {
+            const QString value = i ? two : one;
+            if (value.isEmpty())
+                continue;
+            for (const Node *argument : plays[i]->node.positional()) {
+                const auto found = std::find_if(plays[i]->animations.begin(), plays[i]->animations.end(), [&](const Animation &each) { return each.node.start == argument->start; });
+                if (found == plays[i]->animations.end() || found->kind.isEmpty() || (found->node.kind != Node::Call && found->kind != "animate"))
+                    return refuse(Texts::tr("The two don't move at the same pace"));
+                const Edit::Piece piece = given(*found, key, value);
+                // Two arguments that go to one place go there as one.
+                const auto beside = std::find_if(own[i].begin(), own[i].end(), [&](const Edit::Piece &each) { return each.start == piece.start && !each.length && !piece.length; });
+                if (beside == own[i].end())
+                    own[i] << piece;
+                else if (beside->text.endsWith(')'))
+                    beside->text = beside->text.chopped(1) + ", " + piece.text.mid(1);
+                else
+                    beside->text += (piece.text.startsWith(',') ? "" : ", ") + piece.text;
+            }
+        }
+    }
+    for (int i = 0; i < 2; ++i)
+        for (const Node *argument : plays[i]->node.positional()) {
+            Edit inside;
+            for (Edit::Piece piece : std::as_const(own[i]))
+                if (piece.start >= argument->start && piece.start <= argument->end) {
+                    piece.start -= argument->start;
+                    inside.pieces << piece;
+                }
+            arguments << inside.applied(written(argument));
+        }
     for (int i = 1; i < previous.node.children.size(); ++i)
-        if (!previous.node.children[i].keyword.isEmpty())
-            arguments << &previous.node.children[i];
-    // An easing for a whole play() would be the other's too.
-    const Node *one = previous.node.argument("rate_func"), *two = step.node.argument("rate_func");
-    const auto bends = [](const Step &each) {
-        return std::any_of(each.animations.begin(), each.animations.end(), [](const Animation &animation) {
-            const Node *easing = animation.node.argument("rate_func");
-            return easing && easing->kind == Node::Lambda;
-        });
-    };
-    if ((one || two) && (pace(before) != pace(index) || bends(previous) || bends(step)))
-        return refuse(Texts::tr("The two don't move at the same pace"));
+        if (const Node &argument = previous.node.children[i]; !argument.keyword.isEmpty() && argument.keyword != "run_time" && argument.keyword != "rate_func")
+            arguments << argumentList({&argument});
+    arguments += shared;
     // The joined play stands where the second one did, after what it needs.
     Edit edit;
     const int from = lineStart(previous.start), to = std::min(int(s.size()), lineEnd(previous.end) + 1);
-    edit.pieces = {{from, to - from, {}}, {step.start, step.end - step.start, "self.play(" + argumentList(arguments) + ')'}};
+    edit.pieces = {{from, to - from, {}}, {step.start, step.end - step.start, "self.play(" + arguments.join(", ") + ')'}};
     edit.time = previous.begin;
     for (const Animation &one : previous.animations)
         for (const Animation &two : step.animations)
             if (one.target == two.target)
                 return refuse(Texts::tr("%1 can't do two things at once").arg(one.target));
+    // A graph made after its axes moved would be left where they were.
+    const World was = m_scene.at(step.finish());
+    const Scene after = Scene::read(edit.applied(s), m_scene.name, m_scene.which);
+    const World is = after.at(edit.time + std::max(previous.duration, step.duration));
+    for (auto each = was.objects.begin(); each != was.objects.end(); ++each)
+        if (is.objects.contains(each.key()) && distance(is.objects.value(each.key()).center(), each->center()) > 0.03)
+            return refuse(Texts::tr("It can't go there: one of the two needs what the other makes"));
     return checked(edit, Texts::tr("It can't go there: one of the two needs what the other makes"));
 }

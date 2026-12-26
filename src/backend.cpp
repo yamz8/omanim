@@ -25,7 +25,19 @@ bool readFile(const QString &path, QByteArray *bytes) {
     return file.error() == QFileDevice::NoError;
 }
 
-bool isSize(const QString &key) { return key == "radius" || key == "outer_radius" || key == "side_length" || key == "font_size"; }
+bool isSide(const QString &key) { return key == "width" || key == "height" || key == "x_length" || key == "y_length"; }
+bool isSize(const QString &key) { return key == "radius" || key == "outer_radius" || key == "side_length" || key == "font_size" || isSide(key); }
+
+// What Manim makes it with when it isn't told.
+double usualSize(const QString &kind, const QString &key) {
+    static const QHash<QString, double> usual{{"radius", 1}, {"side_length", 2}, {"width", 4}, {"height", 2}, {"n", 5}, {"outer_radius", 1}, {"font_size", 48},
+                                              {"fill_opacity", 0}, {"stroke_width", 4}, {"x_length", 12}, {"y_length", 6},
+                                              {"Dotradius", 0.08}, {"Arrowstroke_width", 6}, {"Ellipsewidth", 2}, {"Ellipseheight", 1}};
+    return usual.value(kind + key, usual.value(key));
+}
+
+// Never "0" for what is there, however small.
+QString shown(double value) { return Editor::number(value) == "0" ? Editor::exactly(value) : Editor::number(value); }
 
 // Where a step sets something about this object.
 QList<const Py::Node *> chainsOf(const Step &step, const QString &name) {
@@ -33,7 +45,7 @@ QList<const Py::Node *> chainsOf(const Step &step, const QString &name) {
     if (step.name == name && (step.kind == Step::Define || step.kind == Step::Change))
         chains << &step.node;
     for (const Animation &animation : step.animations)
-        if (animation.kind == "animate" && animation.target == name)
+        if (animation.kind == "animate" && animation.target == name && !returns(step, animation))
             chains << &animation.node;
     return chains;
 }
@@ -69,23 +81,68 @@ qsizetype closing(const QString &text, qsizetype from) {
     return -1;
 }
 
-// …and back: 2 sin(x), 3x^2 and (x + 1)(x - 1) say what they multiply.
+// |x| is abs(x): a bar closes the one before it when it follows a value, and
+// else opens. Left as they are when they don't pair up.
+QString barless(const QString &text, const QString &functions) {
+    static const QRegularExpression called("(?<![A-Za-z_.])(?:" + functions + ")\\s*$"), value("[\\w)]\\s*$");
+    QString out;
+    QStringList open;
+    for (const QChar c : text) {
+        if (c != '|') {
+            out += c;
+        } else if (!called.match(out).hasMatch() && value.match(out).hasMatch() && !open.isEmpty()) {
+            out += open.takeLast();
+        } else if (called.match(out).hasMatch()) {
+            out += "(abs(";
+            open << "))";
+        } else {
+            // |2|x|-3| could be either: what is between has no sign to tell.
+            static const QRegularExpression between("\\)\\v?\\s*[\\w.]+\\s*$");
+            if (out.contains("abs(") && between.match(out).hasMatch() && open.isEmpty())
+                return text;
+            // Close to what it multiplies, or apart from it.
+            if (value.match(out).hasMatch())
+                out += '\v';
+            out += "abs(";
+            open << ")";
+        }
+    }
+    return open.isEmpty() ? out : text;
+}
+
+// Where the factor that starts at `from` ends, or -1: 2, x^2, sin(x), (x + 1).
+qsizetype factorEnd(const QString &text, qsizetype from) {
+    static const QRegularExpression head("\\s*[-+]?\\s*(?:(?:\\d+\\.?\\d*|\\.\\d+)(?:e[-+]?\\d+)?|[A-Za-z_][\\w.]*(\\()?|(\\())"), power("\\s*\\^");
+    const auto match = head.match(text, from, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+    if (!match.hasMatch())
+        return -1;
+    qsizetype end = match.capturedEnd();
+    if (text[end - 1] == '(') {
+        end = closing(text, end - 1) + 1;
+        if (end == 0)
+            return -1;
+    }
+    const auto raised = power.match(text, end, QRegularExpression::NormalMatch, QRegularExpression::AnchorAtOffsetMatchOption);
+    return raised.hasMatch() ? factorEnd(text, raised.capturedEnd()) : end;
+}
+
+// …and back: 2 sin(x), 3x^2 and (x + 1)(x - 1) say what they multiply. What is
+// written together belongs together: 1/2x is one over 2x, 1/2 x half of x.
 QString inPython(QString text, const QStringList &names) {
     static const QString functions = "arcsin|arccos|arctan|sinh|cosh|tanh|sin|cos|tan|exp|log2|log10|log|sqrt|floor|ceil|abs";
     static const QString plain = "((?:\\d+\\.?\\d*|\\.\\d+|pi\\b|x\\b)(?:\\s*(?:pi|x)\\b)*(?:\\s*\\^\\s*\\d+)?)(?=\\s*(?:$|[-+*/)]))";
-    static const QRegularExpression ofSize("(?<![A-Za-z_.])(" + functions + ")\\s*\\|([^|]+)\\|"), timesSize("(?<=\\w)\\|([^|]+)\\|"), size("\\|([^|]+)\\|");
     static const QRegularExpression powered("(?<![A-Za-z_.])(" + functions + ")\\s*\\^\\s*(\\d+)\\s*(?=\\()"), poweredBare("(?<![A-Za-z_.])(" + functions + ")\\s*\\^\\s*(\\d+)\\s+" + plain);
     static const QRegularExpression unopened("(?<![A-Za-z_.])(" + functions + ")\\s+" + plain);
     static const QRegularExpression afterNumber("(?<![\\w.])(\\d+\\.?\\d*|\\.\\d+)\\s*(?=[A-Za-df-z_(]|e(?!\\d|[-+]\\d))");
-    static const QRegularExpression afterBracket("\\)\\s*(?=[\\w(])"), afterName("(?<![\\w.])(x|pi|e)\\s*(?=\\()"), betweenNames("(?<![\\w.])(x|pi|e)\\s+(?=[A-Za-z_])");
+    static const QRegularExpression afterBracket("(\\))\\s*(?=[\\w(])"), afterName("(?<![\\w.])(x|pi|e)\\s*(?=\\()"), betweenNames("(?<![\\w.])(x|pi|e)\\s+(?=[A-Za-z_])");
     static const QRegularExpression natural("(?<![A-Za-z_.])ln\\b");
     text.replace(QChar(0x00D7), '*').replace(QChar(0x00B7), '*').replace(QChar(0x2212), '-').replace("**", "^");
     // Somebody's own pi isn't the one meant by the letter.
-    text.replace(QChar(0x03C0), names.contains("pi") ? " pi " : " np.pi ");
+    text.replace(QChar(0x03C0), names.contains("pi") ? "\vpi\v" : "\vnp.pi\v");
     if (names.contains("ln"))
         text.replace(natural, "log");
     text.remove(QRegularExpression("\\bnp\\.(?=(?:" + names.join('|') + ")\\b)"));
-    text.replace(ofSize, "\\1(abs(\\2))").replace(timesSize, " abs(\\1)").replace(size, "abs(\\1)");
+    text = barless(text, functions);
     text.replace(poweredBare, "\\1(\\3)^\\2").replace(unopened, "\\1(\\2)");
     // sin^2(x) is all of it squared.
     for (auto match = powered.match(text); match.hasMatch(); match = powered.match(text)) {
@@ -95,9 +152,31 @@ QString inPython(QString text, const QStringList &names) {
         text.insert(close + 1, '^' + match.captured(2));
         text.replace(match.capturedStart(), match.capturedLength(), match.captured(1));
     }
-    for (const QRegularExpression *each : {&afterNumber, &afterName, &betweenNames})
-        text.replace(*each, "\\1*");
-    text.replace(afterBracket, ")*");
+    const QChar together(1);
+    for (const QRegularExpression *each : {&afterNumber, &afterName, &betweenNames, &afterBracket}) {
+        QString out;
+        qsizetype done = 0;
+        for (auto all = each->globalMatch(text); all.hasNext();) {
+            const auto match = all.next();
+            out += text.mid(done, match.capturedEnd(1) - done);
+            out += match.captured(0).contains(' ') ? QChar('*') : together;
+            done = match.capturedEnd();
+        }
+        text = out + text.mid(done);
+    }
+    for (qsizetype i = 0; i < text.size(); ++i) {
+        if (text[i] != '/')
+            continue;
+        qsizetype from = i + 1, end = factorEnd(text, from);
+        const qsizetype one = end;
+        while (end >= 0 && end < text.size() && text[end] == together)
+            end = factorEnd(text, end + 1);
+        while (from < text.size() && text[from].isSpace())
+            ++from;
+        if (end > one)
+            text.insert(end, ')').insert(from, '(');
+    }
+    text.replace(together, '*');
     text.replace('^', "**").replace(QRegularExpression("(?<![\\w.])(" + names.join('|') + ")\\b"), "np.\\1");
     return text.simplified().replace("( ", "(").replace(" )", ")");
 }
@@ -444,8 +523,6 @@ QVariantMap Backend::properties() const {
         {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}},
         {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function", "x_range"}},
     };
-    static const QHash<QString, double> usual{{"radius", 1}, {"side_length", 2}, {"width", 4}, {"height", 2}, {"n", 5},
-                                              {"outer_radius", 1}, {"font_size", 48}, {"fill_opacity", 0}, {"stroke_width", 4}, {"x_length", 12}, {"y_length", 6}};
     static const QHash<QString, QString> ranges{{"Axesx_range", "-7, 7, 1"}, {"Axesy_range", "-4, 4, 1"},
                                                 {"NumberPlanex_range", "-7.11, 7.11, 1"}, {"NumberPlaney_range", "-4, 4, 1"}};
     QStringList keys = own.value(object.kind);
@@ -479,23 +556,25 @@ QVariantMap Backend::properties() const {
             continue;
         }
         const bool text = key == "text" || key == "math_expression";
-        QString value = text ? QString() : Editor::number(key == "radius" && object.kind == "Dot" ? 0.08 : object.kind == "Arrow" ? 6 : usual.value(key));
+        QString value = text ? QString() : Editor::number(usualSize(object.kind, key));
         bool plain = true;
         if (node) {
             plain = node->kind == (text ? Py::Node::String : Py::Node::Number);
-            value = !plain ? m_source.mid(node->start, node->end - node->start) : text ? node->text : Editor::number(node->number);
+            value = !plain ? m_source.mid(node->start, node->end - node->start) : text ? node->text : shown(node->number);
         }
         // As it is by now, not as it was made.
-        if (plain && isSize(key))
-            value = Editor::number(value.toDouble() * editor().scaled(name, m_time));
+        if (plain && isSize(key)) {
+            value = shown((node ? node->number : usualSize(object.kind, key)) * editor().scaled(name, m_time, key));
+            // Turned, its width is no longer how wide it is, and axes are more
+            // than their lines: these can't change alone from here on.
+            plain = editor().isMeasured(name, m_time) && (!m_animating || !isSide(key) || (object.kind != "Axes" && !editor().isTurned(name, m_time)));
+        }
         if (plain && (key == "fill_opacity" || key == "stroke_width"))
             for (const Step &each : m_scene.steps)
                 if (!each.timed() || each.finish() <= m_time + 1e-6)
                     for (const Py::Node *chain : chainsOf(each, name))
-                        for (const Py::Node *call : chainCalls(*chain))
-                            if (const Py::Node *set = call->children[0].text == (key == "fill_opacity" ? "set_fill" : "set_stroke") ? Editor::styleArgument(*call, key == "fill_opacity" ? "opacity" : "width") : nullptr;
-                                set && set->kind == Py::Node::Number)
-                                value = Editor::number(set->number);
+                        if (const Py::Node *set = Editor::lastStyle(*chain, key == "fill_opacity" ? "set_fill" : "set_stroke", key == "fill_opacity" ? "opacity" : "width"); set && set->kind == Py::Node::Number)
+                            value = shown(set->number);
         // An expression the user wrote is shown, and changed only in the code.
         fields << QVariantMap{{"key", key}, {"value", value}, {"text", text}, {"plain", plain}};
     }
@@ -598,7 +677,7 @@ QStringList Backend::carriers(const QStringList &names, bool moving) {
     for (const QString &name : names) {
         const Step *step = m_scene.definition(name, m_time);
         const Py::Node *root = step ? chainRoot(step->node) : nullptr;
-        if (root && isPlot(*root) && !m_animating) {
+        if (root && isPlot(*root) && !m_animating && editor().isOnAxes(name, m_time)) {
             result << root->children[0].children[0].text;
             continue;
         }
@@ -1126,7 +1205,7 @@ void Backend::turn(double degrees) {
     for (const QString &name : carriers(m_selection, false))
         edits << editor().turn(name, degrees, m_time, m_animating);
     if (!edits.isEmpty())
-        apply(editor().together(edits, m_time));
+        apply(editor().withFollowers(editor().together(edits, m_time)));
 }
 
 void Backend::paint(const QString &color) {
@@ -1151,7 +1230,7 @@ bool Backend::setProperty(const QString &key, const QString &value) {
     const QString name = selected();
     // Only what this kind of object has.
     const QVariantList fields = properties().value("fields").toList();
-    if (key != "x" && key != "y" && std::none_of(fields.begin(), fields.end(), [&](const QVariant &each) { return each.toMap().value("key") == key; }))
+    if (key != "x" && key != "y" && std::none_of(fields.begin(), fields.end(), [&](const QVariant &each) { return each.toMap().value("key") == key && each.toMap().value("plain").toBool(); }))
         return false;
     if (key == "x" || key == "y") {
         const double number = typed(value);
@@ -1196,7 +1275,7 @@ bool Backend::setProperty(const QString &key, const QString &value) {
             emit said(tr("%1 isn't a function of x the canvas can draw").arg(value));
             return false;
         }
-        return apply(edit);
+        return apply(editor().withFollowers(edit));
     }
     if (key == "x_range" || key == "y_range") {
         code = '[' + value.trimmed() + ']';
@@ -1206,7 +1285,7 @@ bool Backend::setProperty(const QString &key, const QString &value) {
             emit said(tr("A range is from, to and step, such as -5, 5, 1"));
             return false;
         }
-        return apply(edit);
+        return apply(editor().withFollowers(edit));
     }
     if (key == "text" || key == "math_expression") {
         if (value.trimmed().isEmpty()) {
@@ -1229,13 +1308,16 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         // With Animate on it changes from here, not from the start.
         if (isSize(key)) {
             const Py::Node *node = constructorArgument(*chainRoot(m_scene.definition(name, m_time)->node), key);
-            const double made = node && node->kind == Py::Node::Number ? node->number : key == "font_size" ? 48 : key == "side_length" ? 2 : m_world.objects.value(name).kind == "Dot" ? 0.08 : 1;
-            const double by = editor().scaled(name, m_time);
+            const QString kind = m_world.objects.value(name).kind;
+            const double made = node && node->kind == Py::Node::Number ? node->number : usualSize(kind, key);
             if (m_animating) {
                 settle(m_selection);
-                return apply(editor().resize(name, number / (made * by), number / (made * by), m_time, true));
+                const double factor = number / (made * editor().scaled(name, m_time, key));
+                const Edit edit = isSide(key) ? editor().stretch(name, factor, key == "height", m_time) : editor().resize(name, factor, factor, m_time, true, true);
+                return apply(editor().withFollowers(edit));
             }
-            number /= by;
+            const double by = editor().scaled(name, m_time, key);
+            return apply(editor().withFollowers(editor().setArgument(name, key, Editor::exactly(number / by, by), m_time)));
         } else if (key == "fill_opacity" || key == "stroke_width") {
             settle(m_selection);
             const bool fill = key == "fill_opacity";
@@ -1243,7 +1325,7 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         }
         code = Editor::number(number);
     }
-    return apply(editor().setArgument(name, key, code, m_time));
+    return apply(editor().withFollowers(editor().setArgument(name, key, code, m_time)));
 }
 
 void Backend::bringIn(const QString &name) {
@@ -1279,7 +1361,7 @@ void Backend::removeSelected() {
         for (const QString &name : std::as_const(m_selection))
             names << graphsOn(name);
         names.removeDuplicates();
-        apply(editor().removeObjects(names));
+        apply(editor().removeObjects(names, m_time));
     }
 }
 
@@ -1475,6 +1557,8 @@ void Backend::setText(const QString &text) {
     m_selection.clear();
     m_selectedStep = -1;
     m_time = 0;
+    // Another file's scenes aren't these with other names.
+    m_scene = {};
     // Read even when it is what was there: the file it belongs to isn't.
     m_source.clear();
     // An empty file is somewhere to begin.

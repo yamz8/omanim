@@ -129,6 +129,10 @@ QStringList carriedBy(const World &world, const QString &name);
 bool canReturn(const Animation &animation);
 // The easing of an animation: its name, or for a lambda the one it calls.
 const Py::Node *easingOf(const Animation &animation);
+// Whether it leaves the object as it was: it went there and back.
+bool returns(const Step &step, const Animation &animation);
+// Where a point written in the code is at this moment.
+std::optional<QPointF> pointIn(World world, const Py::Node &node);
 // Manim's point_from_proportion(), and the proportion nearest to a point.
 QPointF pointAlong(const QPainterPath &path, double proportion);
 double nearestAlong(const QPainterPath &path, QPointF point);

@@ -14,7 +14,7 @@ To keep a label beside a dot, pick both and press `L`. From there on it goes whe
 
 Drag a corner to size a shape, or an end of a line or arrow to point it somewhere else. What you drag snaps to the middle of the frame, its margins and the other objects; hold Ctrl to place it freely, or type its X and Y in the panel. `Ctrl+D` duplicates it. Click again to pick what lies underneath. Hold Shift and click, or drag a box around them, to pick several objects, then move, line up, space, color and animate them together.
 
-Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
+Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. What is written together belongs together: `1/2x` is one over 2x, and `1/2 x` is half of x. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
 
 On the timeline, drag a step to another place, or its right edge to change how long it takes. The panel sets its pace: smooth, even, or there and back. `[` and `]` move it too, and `J` plays it together with the one before. Ctrl and the mouse wheel zoom it. The keys work on the step you click, or else on the one at the playhead.
 

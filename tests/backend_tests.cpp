@@ -526,7 +526,10 @@ private slots:
             {"1e-1 x", "1e-1 * x"}, {"exp(-x^2)", "np.exp(-x**2)"}, {"2pi", "2*np.pi"}, {"np.sin(x)", "np.sin(x)"}, {"log2(x + 9)", "np.log2(x + 9)"}, {"x sin(x)", "x*np.sin(x)"},
             {"e^x", "np.e**x"}, {"2e^(-x^2)", "2*np.e**(-x**2)"}, {"ln(x + 9)", "np.log(x + 9)"}, {"|x| - 1", "np.abs(x) - 1"}, {"sin^2(x)", "np.sin(x)**2"},
             {"cos 2pi x", "np.cos(2*np.pi*x)"}, {"\u03c0x", "np.pi*x"}, {"sin(\u03c0 x)", "np.sin(np.pi*x)"},
-            {"ln|x|", "np.log(np.abs(x))"}, {"x|x|", "x*np.abs(x)"}, {"sin^2 x + 1", "np.sin(x)**2 + 1"}};
+            {"ln|x|", "np.log(np.abs(x))"}, {"x|x|", "x*np.abs(x)"}, {"sin^2 x + 1", "np.sin(x)**2 + 1"},
+            {"|x| + |x - 1|", "np.abs(x) + np.abs(x - 1)"}, {"|x + 1| + |x|", "np.abs(x + 1) + np.abs(x)"}, {"||x| - 1|", "np.abs(np.abs(x) - 1)"}, {"2|x||x - 1|", "2*np.abs(x)*np.abs(x - 1)"},
+            {"sin(x) / 2x", "np.sin(x) / (2*x)"}, {"1/2 x", "1/2*x"}, {"x^2/4 + 1/2(x + 9)", "x**2/4 + 1/(2*(x + 9))"}, {"1/(x^2 + 1)(x^2 + 2) - 1", "1/((x**2 + 1)*(x**2 + 2)) - 1"},
+            {"cos(x)/2\u03c0 + 1", "np.cos(x)/(2*np.pi) + 1"}, {"x/2^2", "x/2**2"}, {"1/2 sin(x)", "1/2*np.sin(x)"}};
         for (const auto &[typed, code] : all)
             QTest::newRow(qPrintable(typed)) << typed << code;
     }
@@ -727,6 +730,264 @@ private slots:
         QCOMPARE(app.backend.world().objects.value("tag").center(), QPointF(1, 2));
         app.backend.undo();
         QCOMPARE(app.backend.world().objects.value("tag").center(), QPointF(0, 1));
+    }
+
+    // Whatever happened to an object before, what is typed is what it has.
+    void givesWhatIsTyped_data() {
+        QTest::addColumn<QString>("body");
+        QTest::addColumn<QString>("key");
+        QTest::addColumn<double>("value");
+        QTest::addColumn<bool>("animate");
+        const QList<QPair<QString, QStringList>> kinds{
+            {"Circle(radius=1)", {"radius", "x", "y", "fill_opacity", "stroke_width"}}, {"Circle()", {"radius", "fill_opacity", "stroke_width"}},
+            {"Dot(radius=0.08)", {"radius", "x"}}, {"Square()", {"side_length", "stroke_width"}}, {"Rectangle(width=2, height=1)", {"width", "height", "x"}},
+            {"Ellipse()", {"width", "height"}}, {"Text(\"a\", font_size=48)", {"font_size", "y"}}, {"Triangle()", {"radius", "x"}},
+            {"Circle().set_fill(BLUE, 0.5).set_fill(RED).set_stroke(RED, 2).set_stroke(BLUE)", {"fill_opacity", "stroke_width"}}};
+        const QStringList pasts{"", "a.scale(3)", "self.play(a.animate.scale(2))", "self.play(a.animate(rate_func=there_and_back).scale(2))",
+            "self.play(a.animate(rate_func=there_and_back).move_to([3, 0, 0]))", "self.play(a.animate.scale(2), rate_func=there_and_back)",
+            "self.play(Write(t), a.animate(rate_func=there_and_back).move_to([3, 0, 0]))", "self.play(Write(t), a.animate(rate_func=there_and_back).set_fill(RED, opacity=0.3))",
+            "self.play(MoveAlongPath(a, t, rate_func=there_and_back))", "self.play(a.animate.move_to([1, 1, 0]).scale(1.7))"};
+        const QHash<QString, QList<double>> values{{"font_size", {50, 13}}, {"fill_opacity", {0.9, 0}}, {"stroke_width", {7, 0}}, {"x", {-2}}, {"y", {1.25}}};
+        for (const auto &[made, keys] : kinds)
+            for (const QString &past : pasts)
+                for (const QString &key : keys)
+                    for (const double value : values.value(key, {0.2, 2.35, 0.003}))
+                        for (const bool animate : {false, true}) {
+                            const QString body = "a = " + made + "\nt = Square()\nself.add(a, t)\nself.wait()" + (past.isEmpty() ? "" : "\n" + past);
+                            QTest::newRow(qPrintable(QString("%1 | %2 | %3=%4 %5").arg(made, past, key).arg(value).arg(animate))) << body << key << value << animate;
+                        }
+    }
+    void givesWhatIsTyped() {
+        QFETCH(QString, body);
+        QFETCH(QString, key);
+        QFETCH(double, value);
+        QFETCH(bool, animate);
+        App app;
+        start(app, body.toUtf8());
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("a");
+        app.backend.setAnimating(animate);
+        const double before = app.backend.duration();
+        const auto shows = [&] {
+            const QVariantMap all = app.backend.properties();
+            if (key == "x" || key == "y")
+                return all.value(key).toDouble();
+            for (const QVariant &field : all.value("fields").toList())
+                if (field.toMap().value("key") == key)
+                    return field.toMap().value("value").toString().toDouble();
+            return qQNaN();
+        };
+        const QRectF was = app.backend.world().objects.value("a").bounds();
+        const double had = shows();
+        const QString unchanged = app.backend.source();
+        app.backend.setProperty(key, QString::number(value));
+        // Where such a ride leaves it, only another move can change.
+        if (body.contains("MoveAlongPath") && !animate && (key == "x" || key == "y")) {
+            QCOMPARE(app.backend.source(), unchanged);
+            return;
+        }
+        const Object object = app.backend.world().objects.value("a");
+        const char *source = qstrdup(qPrintable(app.backend.source()));
+        QVERIFY2(std::abs(shows() - value) < 0.006, source);
+        // As it is drawn, not only as it is told.
+        if (key == "x" || key == "y")
+            QVERIFY2(std::abs((key == "x" ? object.center().x() : object.center().y()) - value) < 0.01, source);
+        else if (key == "fill_opacity")
+            QVERIFY2(std::abs(object.parts[0].fillOpacity - value) < 0.01, source);
+        else if (key == "stroke_width")
+            QVERIFY2(std::abs(object.parts[0].strokeWidth - value) < 0.01, source);
+        else if (key == "height")
+            QVERIFY2(std::abs(object.bounds().height() / was.height() - value / had) < 0.01 * value / had, source);
+        else
+            QVERIFY2(std::abs(object.bounds().width() / was.width() - value / had) < (0.01 + 0.005 / had) * std::max(1.0, value / had), source);
+        // Only a new step, or a change of the last one, makes it move.
+        if (animate)
+            QVERIFY2(app.backend.source().contains("a = " + body.section('\n', 0, 0).mid(4)), source);
+        else
+            QCOMPARE(app.backend.duration(), before);
+        delete[] source;
+        app.backend.undo();
+        QVERIFY(app.backend.source().contains(body.section('\n', -1)));
+    }
+
+    void paintsWhatShows() {
+        for (const bool animate : {false, true}) {
+            App app;
+            start(app, "a = Circle()\nself.add(a)\nself.play(a.animate(rate_func=there_and_back).set_color(BLUE))");
+            app.backend.setTime(1);
+            app.backend.select("a");
+            app.backend.setAnimating(animate);
+            app.backend.paint("GREEN");
+            QCOMPARE(app.backend.world().objects.value("a").parts[0].stroke, QColor("#83C167"));
+        }
+    }
+
+    void opensAnotherFileOnItsFirstScene() {
+        App app;
+        const auto two = [&](const QString &name, const QString &second) {
+            write(app.dir.filePath(name), "class A(Scene):\n    def construct(self):\n        self.wait()\n\n\nclass " + second.toUtf8() + "(Scene):\n    def construct(self):\n        self.wait(2)\n");
+            app.backend.open(app.dir.filePath(name));
+        };
+        two("one.py", "B");
+        app.backend.setSceneName("B");
+        two("two.py", "C");
+        QCOMPARE(app.backend.sceneName(), QString("A"));
+    }
+
+    void labelStaysWithWhatIsSizedOrTurned() {
+        for (const bool turned : {false, true}) {
+            App app;
+            start(app, "a = Triangle()\nl = Dot().move_to([2, 1, 0])\nself.add(a, l)\nl.add_updater(lambda m: m.move_to(a.get_center() + [2, 0.75, 0]))\nself.wait()\nself.play(a.animate.set_color(RED))");
+            app.backend.select("a");
+            turned ? app.backend.turn(90) : (void)app.backend.setProperty("radius", "2");
+            const QPointF aim = app.backend.world().objects.value("a").center() + QPointF(2, 0.75);
+            QVERIFY(QLineF(app.backend.world().objects.value("l").center(), aim).length() < 0.02);
+        }
+    }
+
+    // A drag ends where the mouse did, whatever comes after in the code.
+    void landsWhereItIsDragged_data() {
+        QTest::addColumn<QString>("body");
+        const QStringList bodies{
+            "a = Triangle(radius=1).move_to([0, 0, 0]).rotate(45 * DEGREES)\nself.add(a)",
+            "a = Star(outer_radius=1).move_to([0, 0, 0])\nself.add(a)\nself.play(a.animate.move_to([1, 1, 0]).rotate(40 * DEGREES))",
+            "b = Dot()\na = Text(\"hi\").move_to([-2, 1, 0])\nself.add(a, b)\nself.wait()\na.add_updater(lambda m: m.move_to(b.get_center() + [-2, 1, 0]))\nself.play(b.animate.move_to([2, 0, 0]))\na.clear_updaters()",
+            "b = Star().move_to([1.5, -1, 0])\na = Text(\"hi\").move_to([1.5, 1, 0])\nself.add(a, b)\nself.wait()\na.add_updater(lambda m: m.move_to(b.get_center() + [0, 2.5, 0]))",
+            "a = Circle().scale(0.5).shift(LEFT)\nself.add(a)\nself.play(a.animate(rate_func=there_and_back).shift(UP))"};
+        for (const QString &body : bodies)
+            QTest::newRow(qPrintable(body)) << body;
+    }
+    void landsWhereItIsDragged() {
+        QFETCH(QString, body);
+        App app;
+        start(app, body.toUtf8());
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("a");
+        app.backend.setAnimating(false);
+        for (const QPointF by : {QPointF(1, 0.5), QPointF(-0.1, 0), QPointF(-0.1, 0)}) {
+            const QPointF was = app.backend.world().objects.value("a").center();
+            app.backend.nudge(by.x(), by.y());
+            QVERIFY2(QLineF(app.backend.world().objects.value("a").center(), was + by).length() < 0.02, qPrintable(app.backend.source()));
+        }
+    }
+
+    // What can't be changed from here is refused, not changed somewhere else.
+    void refusesWhatWouldNotShow() {
+        App app;
+        start(app, "a = Circle(radius=1, fill_opacity=0.2)\nself.add(a)\nself.play(Transform(a, Square()))");
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("a");
+        app.backend.setAnimating(false);
+        const QString text = app.backend.source();
+        app.backend.nudge(1, 0);
+        app.backend.resize(1.5);
+        app.backend.paint("GREEN");
+        app.backend.setProperty("fill_opacity", "0.7");
+        QCOMPARE(app.backend.source(), text);
+        QCOMPARE(app.said.size(), 4);
+        app.backend.setProperty("radius", "3");
+        QCOMPARE(app.backend.source(), text);
+    }
+
+    void keepsItsShapeWhenTurned() {
+        App app;
+        start(app, "a = Rectangle(width=2, height=1).move_to([0, 0, 0])\nself.add(a)\nself.play(a.animate.stretch(2, 0))");
+        app.backend.setTime(1);
+        app.backend.select("a");
+        app.backend.setAnimating(false);
+        app.backend.turn(90);
+        const QRectF box = app.backend.world().objects.value("a").bounds();
+        QVERIFY(std::abs(box.width() - 1) < 0.01 && std::abs(box.height() - 4) < 0.01);
+    }
+
+    void changesWhatWasSetLast() {
+        for (const char *made : {"Circle().set_color(RED).set_fill(BLUE, 0.5)", "Circle(fill_opacity=1, color=RED).set_stroke(BLUE)", "Circle(color=RED, fill_opacity=0.5)"}) {
+            App app;
+            start(app, "a = " + QByteArray(made) + "\nself.add(a)\nself.play(a.animate.set_opacity(0.5))");
+            app.backend.setTime(1);
+            app.backend.select("a");
+            app.backend.setAnimating(false);
+            app.backend.paint("GREEN");
+            Part part = app.backend.world().objects.value("a").parts[0];
+            QVERIFY2(part.fill == QColor("#83C167") && part.stroke == part.fill, qPrintable(app.backend.source()));
+            app.backend.setProperty("fill_opacity", "0.8");
+            part = app.backend.world().objects.value("a").parts[0];
+            QVERIFY2(std::abs(part.fillOpacity - 0.8) < 0.01 && std::abs(part.strokeOpacity - 0.5) < 0.01, qPrintable(app.backend.source()));
+        }
+    }
+
+    void sizesSmallDots() {
+        App app;
+        start(app, "a = Dot(radius=0.04)\nself.add(a)");
+        app.backend.select("a");
+        app.backend.setAnimating(false);
+        for (const double by : {1.1, 1.1, 1 / 1.1}) {
+            const double was = app.backend.world().objects.value("a").bounds().width();
+            app.backend.resize(by);
+            QVERIFY(std::abs(app.backend.world().objects.value("a").bounds().width() / was - by) < 0.02);
+        }
+    }
+
+    void graphsStayOnTheirAxes() {
+        const auto apart = [](App &app) {
+            const World world = app.backend.world();
+            // Where the numbers of the axes say its lowest point is.
+            const Object axes = world.objects.value("axes"), graph = world.objects.value("graph");
+            return std::abs(graph.bounds().center().x() - axes.coordinates.map(QPointF(0, 0)).x()) + std::abs(graph.bounds().top() - axes.coordinates.map(QPointF(0, 0)).y());
+        };
+        App app;
+        start(app, "axes = Axes(x_range=[-2, 2, 1], y_range=[0, 5, 1], x_length=6, y_length=4)\ngraph = axes.plot(lambda x: abs(x))\nself.add(axes, graph)\nself.wait()");
+        app.backend.setTime(1);
+        app.backend.setAnimating(true);
+        app.backend.select("axes");
+        app.backend.beginDrag();
+        app.backend.dragBy({1, 0.5}, 0);
+        app.backend.endDrag();
+        QVERIFY(apart(app) < 0.03);
+        app.backend.setAnimating(false);
+        app.backend.select("graph");
+        QVERIFY(app.backend.setProperty("function", "x^2"));
+        QVERIFY2(apart(app) < 0.03, qPrintable(app.backend.source()));
+        app.backend.select("axes");
+        app.backend.resize(0.5);
+        QVERIFY2(apart(app) < 0.03, qPrintable(app.backend.source()));
+        QVERIFY(app.backend.setProperty("y_range", "0, 8, 1"));
+        QVERIFY2(apart(app) < 0.03, qPrintable(app.backend.source()));
+        app.backend.nudge(-1, 0);
+        QVERIFY2(apart(app) < 0.03, qPrintable(app.backend.source()));
+        // Sent somewhere by itself, it is the graph that is dragged.
+        app.backend.setAnimating(true);
+        app.backend.select("graph");
+        app.backend.startMove();
+        app.backend.nudge(1, 0);
+        app.backend.setAnimating(false);
+        const QPointF axes = app.backend.world().objects.value("axes").center(), graph = app.backend.world().objects.value("graph").center();
+        app.backend.nudge(0, 1);
+        QVERIFY(QLineF(app.backend.world().objects.value("axes").center(), axes).length() < 0.01);
+        QVERIFY(QLineF(app.backend.world().objects.value("graph").center(), graph + QPointF(0, 1)).length() < 0.02);
+    }
+
+    void deletingLeavesTheOthersInPlace() {
+        for (const char *rest : {"self.add(a, b)\nb.add_updater(lambda m: m.move_to(a.get_center() + [0, 1, 0]))\nself.play(a.animate.move_to([2, 0, 0]))\nself.wait()",
+                                 "self.add(a, b)\nself.play(MoveAlongPath(b, a))\nself.wait()", "self.play(Create(a))\nself.play(FadeIn(b))\nself.play(MoveAlongPath(b, a))"}) {
+            App app;
+            start(app, "a = Line(start=[-2, 0, 0], end=[2, 0, 0])\nb = Dot().move_to([-2, 1, 0])\n" + QByteArray(rest));
+            app.backend.setTime(app.backend.duration());
+            const QPointF was = app.backend.world().objects.value("b").center();
+            app.backend.select("a");
+            app.backend.removeSelected();
+            QVERIFY(!app.backend.source().contains("a ="));
+            QVERIFY2(QLineF(app.backend.world().objects.value("b").center(), was).length() < 0.02, qPrintable(app.backend.source()));
+        }
+    }
+
+    void refusesBarsThatCouldBeEither() {
+        App app;
+        start(app, "axes = Axes()\ng = axes.plot(lambda x: x)\nself.add(axes, g)");
+        app.backend.select("g");
+        for (const char *either : {"|2|x|-3|", "|x|x|-1|"})
+            QVERIFY(!app.backend.setProperty("function", either));
+        QVERIFY(app.backend.setProperty("function", "|x|x + |x|"));
     }
 };
 

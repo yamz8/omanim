@@ -851,7 +851,7 @@ public:
         // Told more than is read here, it does something else.
         static const QHash<QString, QPair<int, QSet<QString>>> takes{
             {"move_to", {2, {"aligned_edge"}}}, {"shift", {99, {}}}, {"center", {0, {}}}, {"set_x", {1, {}}}, {"set_y", {1, {}}},
-            {"scale", {1, {"about_point", "scale_tips"}}}, {"scale_to_fit_width", {1, {}}}, {"scale_to_fit_height", {1, {}}},
+            {"scale", {1, {"about_point", "scale_tips"}}}, {"stretch", {2, {}}}, {"scale_to_fit_width", {1, {}}}, {"scale_to_fit_height", {1, {}}},
             {"rotate", {1, {"about_point"}}}, {"next_to", {4, {"direction", "buff", "aligned_edge"}}}, {"to_edge", {2, {"edge", "buff"}}},
             {"to_corner", {2, {"corner", "buff"}}}, {"set_color", {1, {"color"}}}, {"set_fill", {2, {"color", "opacity"}}},
             {"set_stroke", {3, {"color", "width", "opacity"}}}, {"set_opacity", {1, {}}},
@@ -890,6 +890,11 @@ public:
                 scaleArrow(object, factor);
             else
                 about(QTransform::fromScale(factor, factor));
+        } else if (method == "stretch" && first && second) {
+            // Across is 0 and up is 1.
+            const double factor = numberOr(first, 1), across = numberOr(second, 0);
+            unknown |= across != 0 && across != 1;
+            about(across == 0 ? QTransform::fromScale(factor, 1) : QTransform::fromScale(1, factor));
         } else if ((method == "scale_to_fit_width" || method == "scale_to_fit_height") && first) {
             const double size = method == "scale_to_fit_width" ? box.width() : box.height();
             const double factor = size > 0 ? numberOr(first, size) / size : 1;
@@ -1514,6 +1519,15 @@ const Node *easingOf(const Animation &animation) {
     }
     return easing;
 }
+
+bool returns(const Step &step, const Animation &animation) {
+    const Node *whole = step.node.kind == Node::Call ? step.node.argument("rate_func") : nullptr;
+    const Node *easing = whole ? whole : easingOf(animation);
+    // Along a path it comes back to where that starts, wherever it was before.
+    return animation.kind != "MoveAlongPath" && easing && easing->kind == Node::Name && easing->text == "there_and_back";
+}
+
+std::optional<QPointF> pointIn(World world, const Node &node) { return Runner(world).point(&node); }
 
 bool isLoop(const QString &kind) {
     static const QSet<QString> kinds{"Circle", "Ellipse", "Square", "Rectangle", "Triangle", "Star"};
