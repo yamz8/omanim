@@ -12,7 +12,7 @@ GridLayout {
     property bool editable: true
     // What a screen reader calls it, when no caption says.
     property string spoken: label
-    property int room: 96
+    property int room: 84
     property var commit: function(text) { return true }
     // What the value belongs to. Typed for one, it isn't meant for the next.
     property string subject: ""

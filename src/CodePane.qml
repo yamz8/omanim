@@ -62,8 +62,8 @@ Item {
         contentWidth: area.width
         contentHeight: area.height
         onContentYChanged: pane.firstLine = backend.lineOf(area.positionAt(0, contentY))
-        ScrollBar.vertical: ScrollBar {}
-        ScrollBar.horizontal: ScrollBar {}
+        ScrollBar.vertical: Bar {}
+        ScrollBar.horizontal: Bar {}
 
         function reveal() {
             const box = area.cursorRectangle

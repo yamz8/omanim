@@ -64,7 +64,7 @@ Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 
 | Arrows, Shift+arrows | Move the object a little, or a whole unit. With nothing selected, Left and Right step through time |
 | + − | Resize |
 | , . | Turn |
-| Return | Edit the text or the function |
+| Return | Edit the text or the function, or the code when it shows |
 | Ctrl+D | Duplicate |
 | Delete | Delete the object or the step |
 | W | Add a pause |

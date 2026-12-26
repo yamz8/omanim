@@ -1,6 +1,5 @@
 import QtQuick
 import QtQuick.Controls
-import QtQuick.Controls.Material
 import QtQuick.Layouts
 
 // What is selected, an object or a step, and what can be changed about it.
@@ -13,6 +12,7 @@ Item {
     readonly property bool step: type === "play" || type === "wait" || type === "code"
     signal done()
     signal showLine(int line)
+    signal showKeys()
 
     readonly property var kinds: ({
         Circle: qsTr("Circle"), Dot: qsTr("Dot"), Ellipse: qsTr("Ellipse"), Square: qsTr("Square"),
@@ -42,21 +42,26 @@ Item {
 
     Flickable {
         anchors.fill: parent
-        anchors.margins: 16
-        contentHeight: column.implicitHeight
+        anchors.topMargin: 14
+        anchors.leftMargin: 8
+        anchors.rightMargin: 8
+        contentHeight: column.implicitHeight + 14
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar {
+        ScrollBar.vertical: Bar {
             parent: inspector
             height: inspector.height
             anchors.right: parent.right
-            policy: column.implicitHeight > inspector.height - 32 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+            policy: column.implicitHeight > inspector.height - 28 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
         }
 
         ColumnLayout {
             id: column
-            width: parent.width
-            spacing: 10
+            // The lines to press reach out to both sides, so that their words
+            // stand under the others.
+            x: 8
+            width: parent.width - 16
+            spacing: 8
 
             // Nothing selected: how to begin.
             Label {
@@ -67,6 +72,10 @@ Item {
                 font.pixelSize: theme.textSize + 1
                 color: theme.secondary
                 text: qsTr("Pick a shape on the left, or press its key, to add it at the playhead.\n\nDrag it to place it. With Animate on, dragging makes it move there instead.")
+            }
+            Rows {
+                visible: inspector.type === ""
+                ActionRow { Layout.fillWidth: true; text: qsTr("Shortcuts"); key: "?"; onClicked: inspector.showKeys() }
             }
 
             // An object.
@@ -86,14 +95,18 @@ Item {
                     font.pixelSize: theme.textSize
                     color: theme.secondary
                     elide: Text.ElideRight
+                    horizontalAlignment: Text.AlignLeft
                 }
             }
             GridLayout {
+                id: grid
                 visible: inspector.type === "object"
                 Layout.fillWidth: true
-                columns: inspector.wide ? 2 : 1
-                columnSpacing: 28
-                rowSpacing: 10
+                // Under the canvas a value stands by its name, several in a row.
+                columns: inspector.wide ? Math.max(2, Math.floor(inspector.width / 170)) : 2
+                uniformCellWidths: true
+                columnSpacing: inspector.wide ? 24 : 16
+                rowSpacing: 6
                 Repeater {
                     id: fields
                     model: inspector.type === "object" ? inspector.what.fields : []
@@ -101,7 +114,11 @@ Item {
                         required property var modelData
                         objectName: "field-" + modelData.key
                         Layout.fillWidth: true
-                        Layout.columnSpan: modelData.text && inspector.wide ? 2 : 1
+                        Layout.preferredWidth: 1
+                        readonly property bool range: modelData.key === "x_range" || modelData.key === "y_range"
+                        Layout.columnSpan: !inspector.wide || modelData.text ? grid.columns : range ? 2 : 1
+                        // From, to and step.
+                        room: range ? 136 : 84
                         spoken: inspector.names[modelData.key] || inspector.kinds[inspector.what.kind] || ""
                         label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
                         value: modelData.value
@@ -113,22 +130,18 @@ Item {
                     }
                 }
                 // Where its middle is, in the frame's units.
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: 16
-                    Repeater {
-                        model: ["x", "y"]
-                        delegate: Field {
-                            required property string modelData
-                            objectName: "field-" + modelData
-                            Layout.fillWidth: true
-                            room: 72
-                            label: modelData.toUpperCase()
-                            value: inspector.type === "object" ? Number(inspector.what[modelData].toFixed(2)).toString() : ""
-                            commit: text => backend.setProperty(modelData, text)
-                            subject: inspector.what.name || ""
-                            onDone: inspector.done()
-                        }
+                Repeater {
+                    model: ["x", "y"]
+                    delegate: Field {
+                        required property string modelData
+                        objectName: "field-" + modelData
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        label: modelData.toUpperCase()
+                        value: inspector.type === "object" ? Number(inspector.what[modelData].toFixed(2)).toString() : ""
+                        commit: text => backend.setProperty(modelData, text)
+                        subject: inspector.what.name || ""
+                        onDone: inspector.done()
                     }
                 }
             }
@@ -170,66 +183,70 @@ Item {
                     }
                 }
             }
-            GridLayout {
-                visible: inspector.type === "several"
-                Layout.fillWidth: true
-                columns: inspector.wide ? 2 : 1
-                rowSpacing: 10
-                columnSpacing: 10
-                ActionButton { enabled: (inspector.what.count || 0) > 2; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly across"); onClicked: backend.spread(true) }
-                ActionButton { enabled: (inspector.what.count || 0) > 2; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly up"); onClicked: backend.spread(false) }
+            Rows {
+                visible: inspector.type === "several" && (inspector.what.count || 0) > 2
+                Layout.topMargin: 0
+                ActionRow { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly across"); onClicked: backend.spread(true) }
+                ActionRow { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Space evenly up"); onClicked: backend.spread(false) }
             }
             GridLayout {
                 visible: inspector.type === "object" || inspector.type === "several"
-                Layout.topMargin: 6
+                Layout.topMargin: 8
                 columns: inspector.wide ? 12 : 6
-                rowSpacing: 8
-                columnSpacing: 8
+                rowSpacing: 6
+                columnSpacing: 6
                 Repeater {
                     model: inspector.swatches
                     delegate: Rectangle {
+                        id: swatch
                         required property var modelData
                         readonly property bool current: inspector.type === "object" && Qt.colorEqual(inspector.what.color, modelData[1])
                         objectName: "color-" + modelData[0]
-                        implicitWidth: 32
-                        implicitHeight: 32
+                        implicitWidth: 24
+                        implicitHeight: 24
                         radius: Math.min(4, theme.radius)
-                        color: modelData[1]
-                        border.width: current ? 3 : 1
-                        border.color: current ? theme.accent : Qt.alpha(theme.foreground, 0.25)
+                        color: "transparent"
+                        border.width: current ? 2 : 0
+                        border.color: theme.foreground
                         Accessible.role: Accessible.Button
                         Accessible.name: modelData[0]
                         Accessible.onPressAction: backend.paint(modelData[0])
-                        MouseArea { anchors.fill: parent; onClicked: backend.paint(modelData[0]) }
+                        // The one it has stands in a ring, clear of the color.
+                        Rectangle {
+                            anchors.fill: parent
+                            anchors.margins: swatch.current ? 4 : 0
+                            radius: Math.min(4, theme.radius)
+                            color: swatch.modelData[1]
+                            border.width: over.containsMouse && !swatch.current ? 2 : 1
+                            border.color: Qt.alpha(theme.foreground, over.containsMouse && !swatch.current ? 0.8 : 0.25)
+                        }
+                        MouseArea { id: over; anchors.fill: parent; hoverEnabled: true; onClicked: backend.paint(swatch.modelData[0]) }
                     }
                 }
             }
             // Movement.
-            GridLayout {
+            Rows {
                 visible: (inspector.what.rider || "") !== "" || (inspector.what.attaches || "") !== "" || (inspector.what.attached || "") !== "" || !!inspector.what.tie || !!inspector.what.turns || (inspector.what.correcting || inspector.what.anew) === true
-                Layout.fillWidth: true
-                columns: inspector.wide ? 2 : 1
-                rowSpacing: 10
-                columnSpacing: 10
-                ActionButton {
+                ActionRow {
                     objectName: "follow"
                     visible: (inspector.what.rider || "") !== ""
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Move %1 along %2").arg(inspector.what.rider || "").arg(inspector.what.path || "")
-                    hint: "F"
+                    key: "F"
                     onClicked: backend.follow()
                 }
-                ActionButton {
+                ActionRow {
                     objectName: "attach"
                     visible: (inspector.what.attaches || "") !== ""
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Attach %1 to %2").arg(inspector.what.attaches || "").arg(inspector.what.to || "")
+                    key: "L"
                     hint: qsTr("From here on it stays beside it, wherever that goes (L)")
                     onClicked: backend.attach()
                 }
-                ActionButton {
+                ActionRow {
                     objectName: "tie"
                     readonly property string tie: inspector.what.tie || ""
                     readonly property var to: inspector.what.ties || []
@@ -239,44 +256,47 @@ Item {
                     text: tie === "" ? "" : tie === "touch" ? qsTr("Keep %1 touching %2").arg(inspector.what.tied).arg(to[0])
                         : tie === "step" ? qsTr("Keep %1 in step with %2").arg(inspector.what.tied).arg(to[0])
                         : qsTr("Keep %1 between %2 and %3").arg(inspector.what.tied).arg(to[0]).arg(to[1])
-                    hint: "K"
+                    key: "K"
                     onClicked: backend.tie()
                 }
-                ActionButton {
+                ActionRow {
                     objectName: "turnInto"
                     visible: !!inspector.what.turns
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Turn %1 into %2").arg(inspector.what.turns || "").arg(inspector.what.into || "")
-                    hint: "I"
+                    key: "I"
                     onClicked: backend.turnInto()
                 }
-                ActionButton {
+                ActionRow {
                     objectName: "detach"
                     visible: (inspector.what.attached || "") !== ""
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Detach from %1").arg(inspector.what.attached || "")
-                    hint: "L"
+                    key: "L"
                     onClicked: backend.detach()
                 }
-                ActionButton {
+                ActionRow {
                     objectName: "anew"
                     visible: (inspector.what.correcting || inspector.what.anew) === true
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     checked: inspector.what.anew === true
                     text: checked ? qsTr("Now move it") : qsTr("Start another move")
+                    key: "N"
                     hint: qsTr("Until then, dragging corrects the move that ends here (N)")
                     onClicked: backend.startMove()
                 }
             }
-            ActionButton {
+            Rows {
                 visible: inspector.type === "object" && !inspector.what.shown
-                Layout.fillWidth: true
-                text: qsTr("Bring in here")
-                hint: qsTr("It isn't on screen at the playhead")
-                onClicked: backend.bringIn(inspector.what.name)
+                ActionRow {
+                    Layout.fillWidth: true
+                    text: qsTr("Bring in here")
+                    hint: qsTr("It isn't on screen at the playhead")
+                    onClicked: backend.bringIn(inspector.what.name)
+                }
             }
 
             // A step.
@@ -345,16 +365,20 @@ Item {
                         font.pixelSize: theme.textSize
                         color: theme.secondary
                     }
-                    ComboBox {
+                    Choice {
+                        objectName: "effect"
+                        onDone: inspector.done()
                         visible: animation.modelData.kind !== "animate" && !animation.modelData.along
                         Layout.fillWidth: true
-                        implicitHeight: 40
-                        focusPolicy: Qt.NoFocus
-                        Material.roundedScale: theme.radius
                         // Manim's own names, which the code shows too.
                         model: inspector.effects.includes(animation.modelData.kind) ? inspector.effects : [animation.modelData.kind].concat(inspector.effects)
                         currentIndex: Math.max(0, model.indexOf(animation.modelData.kind))
-                        onActivated: at => backend.setStepAnimation(backend.selectedStep, animation.index, model[at])
+                        onActivated: at => {
+                            // The change makes the list anew, without this one.
+                            const step = backend.selectedStep, which = animation.index, effect = model[at]
+                            inspector.done()
+                            backend.setStepAnimation(step, which, effect)
+                        }
                     }
                     Label {
                         visible: animation.modelData.kind === "animate" || animation.modelData.along !== ""
@@ -364,57 +388,60 @@ Item {
                     }
                 }
             }
-            RowLayout {
-                visible: inspector.type === "play" || inspector.type === "wait"
-                Layout.fillWidth: true
-                ActionButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Earlier"); hint: "["; onClicked: backend.moveStep(-1) }
-                ActionButton { Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Later"); hint: "]"; onClicked: backend.moveStep(1) }
-            }
-            GridLayout {
+            Rows {
                 visible: inspector.type !== ""
-                Layout.fillWidth: true
-                columns: inspector.wide ? 3 : 1
-                rowSpacing: 10
-                columnSpacing: 10
-                ActionButton {
+                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Earlier"); key: "["; onClicked: backend.moveStep(-1) }
+                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Later"); key: "]"; onClicked: backend.moveStep(1) }
+                ActionRow {
                     visible: inspector.type === "play"
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Play with the one before")
-                    hint: "J"
+                    key: "J"
                     onClicked: backend.joinPrevious()
                 }
-                ActionButton {
+                ActionRow {
                     visible: inspector.type === "several" || (inspector.type === "object" && !!inspector.what.shown)
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Fade out here")
-                    hint: "X"
+                    key: "X"
                     onClicked: backend.takeAway()
                 }
-                ActionButton {
+                ActionRow {
                     visible: inspector.type === "object" || inspector.type === "several"
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Duplicate")
-                    hint: "Ctrl+D"
+                    key: "Ctrl+D"
                     onClicked: backend.duplicate()
                 }
-                ActionButton {
+                ActionRow {
                     visible: inspector.type !== "several"
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Show in code")
                     onClicked: inspector.showLine(inspector.what.line)
                 }
-                ActionButton {
+                ActionRow {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Delete")
-                    hint: "Delete"
+                    key: "Delete"
                     onClicked: backend.removeSelected()
                 }
             }
         }
+    }
+
+    // Things to do, one under the other, or two in a row where there is room.
+    component Rows: GridLayout {
+        Layout.fillWidth: true
+        Layout.topMargin: 8
+        Layout.leftMargin: -8
+        Layout.rightMargin: -8
+        columns: Math.max(1, Math.floor(inspector.width / 230))
+        rowSpacing: 0
+        columnSpacing: 8
     }
 }

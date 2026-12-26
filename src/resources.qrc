@@ -2,7 +2,12 @@
     <qresource prefix="/">
         <file alias="Main.qml">Main.qml</file>
         <file alias="ActionButton.qml">ActionButton.qml</file>
+        <file alias="ActionRow.qml">ActionRow.qml</file>
+        <file alias="Bar.qml">Bar.qml</file>
+        <file alias="Choice.qml">Choice.qml</file>
         <file alias="Field.qml">Field.qml</file>
+        <file alias="Tip.qml">Tip.qml</file>
+        <file alias="ToolSign.qml">ToolSign.qml</file>
         <file alias="Inspector.qml">Inspector.qml</file>
         <file alias="TimelinePane.qml">TimelinePane.qml</file>
         <file alias="CodePane.qml">CodePane.qml</file>

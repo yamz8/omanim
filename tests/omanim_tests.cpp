@@ -453,7 +453,7 @@ private slots:
         QCOMPARE(backend.source().count("circle.animate.move_to"), 1);
 
         // Keys typed into the code go into the code, not to the canvas.
-        QTest::keyClick(window, 'c');
+        QTest::keyClick(window, Qt::Key_E, Qt::ControlModifier);
         auto *editor = item(window->contentItem(), "editor");
         QTRY_VERIFY(editor->hasActiveFocus());
         const int steps = backend.timeline().size();
@@ -756,9 +756,17 @@ private slots:
         QVERIFY(opened.stage);
         auto *window = opened.window;
         Backend &backend = opened.backend;
+        // Shown to be read, the same key hides it. Return begins typing.
+        const QString untouched = backend.source();
         QTest::keyClick(window, Qt::Key_C);
         auto *editor = item(window->contentItem(), "editor");
         QVERIFY(editor);
+        QTRY_VERIFY(editor->isVisible());
+        QTest::keyClick(window, Qt::Key_C);
+        QTRY_VERIFY(!editor->isVisible());
+        QCOMPARE(backend.source(), untouched);
+        QTest::keyClick(window, Qt::Key_C);
+        QTest::keyClick(window, Qt::Key_Return);
         QTRY_VERIFY(editor->hasActiveFocus());
         // Saved in the middle of typing, the rest still goes into the code:
         // on the canvas these letters would each do something.
@@ -787,6 +795,43 @@ private slots:
         QTRY_VERIFY(editor->isVisible());
         QTest::qWait(50);
         QCOMPARE(strip->property("contentX").toReal(), 0.0);
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
+    void windowPicksAnEffectFromTheKeyboard() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        QTest::keyClick(window, '1');
+        for (const QVariant &each : backend.timeline())
+            if (each.toMap().value("type") == "play")
+                backend.selectStep(each.toMap().value("step").toInt());
+        QCOMPARE(backend.properties().value("type").toString(), QString("play"));
+        QTRY_VERIFY(item(window->contentItem(), "effect"));
+        const auto open = [&] {
+            auto *effect = item(window->contentItem(), "effect");
+            QTest::qWait(50);
+            QTest::mouseClick(window, Qt::LeftButton, {}, effect->mapToScene({20, 10}).toPoint());
+            QTRY_VERIFY(effect->hasActiveFocus());
+        };
+        // Escape leaves the list, and the keys do what they did.
+        const QString before = backend.source();
+        open();
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(opened.stage->hasActiveFocus());
+        QCOMPARE(backend.source(), before);
+        QTest::keyClick(window, 'a');
+        QVERIFY(backend.animating());
+        QTest::keyClick(window, 'a');
+        // The arrows and Return pick from it.
+        open();
+        QTest::keyClick(window, Qt::Key_Down);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(opened.stage->hasActiveFocus());
+        QVERIFY2(backend.source().contains("Write(circle)"), qPrintable(backend.source()));
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.source(), before);
         QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
     }
 

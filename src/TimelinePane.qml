@@ -64,7 +64,7 @@ Item {
         contentHeight: height
         clip: true
         interactive: false
-        ScrollBar.horizontal: ScrollBar { policy: flick.contentWidth > flick.width ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
+        ScrollBar.horizontal: Bar { policy: flick.contentWidth > flick.width ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
 
         WheelHandler {
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -129,25 +129,43 @@ Item {
                 width: code ? 10 : Math.max(6, modelData.duration * pane.scale_ - 2)
                 height: Math.max(20, flick.height - y - (flick.height < 100 ? 8 : 14))
                 radius: Math.min(4, theme.radius)
-                color: code ? theme.colors.yellow : modelData.type === "wait" ? Qt.alpha(theme.foreground, 0.08) : Qt.alpha(theme.accent, 0.28)
-                border.width: current ? 2 : 0
-                border.color: theme.accent
+                // Only the one picked has a color, so that it is found at once.
+                color: code ? "transparent" : current ? Qt.alpha(theme.accent, 0.3) : Qt.alpha(theme.foreground, modelData.type === "wait" ? 0.04 : 0.11)
+
+                // Code only Manim runs, and room around it to hit.
+                Rectangle {
+                    visible: block.code
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: block.current ? 5 : 3
+                    height: parent.height
+                    color: block.current ? theme.accent : theme.colors.yellow || theme.foreground
+                }
 
                 Column {
                     visible: !block.code
                     anchors.fill: parent
-                    anchors.margins: 6
+                    anchors.margins: 7
                     clip: true
-                    spacing: 1
+                    spacing: 2
                     Repeater {
-                        model: block.modelData.type === "wait" ? [{ what: qsTr("Pause"), target: "" }] : block.modelData.animations
+                        // Which object it is comes first: that is what is left
+                        // of it in a short step. Alone, it has a line to itself.
+                        model: {
+                            const all = block.modelData.type === "wait" ? [{ what: qsTr("Pause"), target: "" }] : block.modelData.animations
+                            return all.length === 1 && all[0].target
+                                ? [all[0].target, pane.title(Object.assign({}, all[0], { target: "" })) + (all[0].along ? " " + all[0].along : "")]
+                                : all.map(pane.title)
+                        }
                         delegate: Text {
-                            required property var modelData
+                            required property string modelData
+                            required property int index
+                            readonly property bool quiet: block.modelData.type === "wait" || (index === 1 && block.modelData.animations.length === 1)
                             width: parent.width
-                            // Which object it is comes first: that is what is
-                            // left of it in a short step.
-                            text: pane.title(modelData)
-                            color: theme.foreground
+                            // A line cut in half says less than none.
+                            visible: y + height <= block.height - 10
+                            text: modelData
+                            horizontalAlignment: Text.AlignLeft
+                            color: quiet ? theme.secondary : theme.foreground
                             font.pixelSize: theme.textSize
                             elide: Text.ElideRight
                         }
@@ -158,7 +176,7 @@ Item {
                 Rectangle {
                     visible: !block.code && block.current
                     anchors.right: parent.right
-                    width: 4
+                    width: 3
                     height: parent.height
                     color: theme.accent
                 }
@@ -261,10 +279,9 @@ Item {
                         return each
                 return null
             }
-            ToolTip {
+            Tip {
                 parent: pane
                 visible: grip.under !== null && !backend.playing && text !== ""
-                delay: 600
                 timeout: 4000
                 x: grip.under ? Math.max(0, Math.min(pane.width - width, pane.inset + grip.under.begin * pane.scale_ - flick.contentX)) : 0
                 y: -height - 4

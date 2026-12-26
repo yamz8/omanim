@@ -30,7 +30,7 @@ ApplicationWindow {
     // The shapes stand in as many columns as they need to stay readable.
     readonly property int shelves: Math.max(1, Math.min(3, Math.ceil(tools.length / Math.max(1, Math.floor((roomDown - 4) / 26)))))
     readonly property real shelfWidth: 12 + 44 * shelves
-    readonly property real roomAcross: width - shelfWidth
+    readonly property real roomAcross: width - shelfWidth - 8
     // The canvas needs the height of a low window more than the steps do.
     readonly property real timelineHeight: Math.max(84, Math.min(132, height * 0.2))
     readonly property real roomDown: height - 52 - timelineHeight
@@ -43,19 +43,19 @@ ApplicationWindow {
     readonly property bool keys: !typing && !asking
 
     readonly property var tools: [
-        { key: "1", kind: "Circle", sign: "●", name: qsTr("Circle") },
-        { key: "2", kind: "Square", sign: "■", name: qsTr("Square") },
-        { key: "3", kind: "Rectangle", sign: "▬", name: qsTr("Rectangle") },
-        { key: "4", kind: "Triangle", sign: "▲", name: qsTr("Triangle") },
-        { key: "5", kind: "Star", sign: "★", name: qsTr("Star") },
-        { key: "6", kind: "Line", sign: "╱", name: qsTr("Line") },
-        { key: "7", kind: "Arrow", sign: "→", name: qsTr("Arrow") },
-        { key: "8", kind: "Dot", sign: "•", name: qsTr("Dot") },
-        { key: "9", kind: "Axes", sign: "┼", name: qsTr("Axes") },
-        { key: "0", kind: "NumberPlane", sign: "▦", name: qsTr("Number plane") },
-        { key: "G", kind: "plot", sign: "∿", name: qsTr("Graph") },
-        { key: "T", kind: "Text", sign: "T", name: qsTr("Text") },
-        { key: "M", kind: "MathTypst", sign: "∑", name: qsTr("Equation") }
+        { key: "1", kind: "Circle", name: qsTr("Circle") },
+        { key: "2", kind: "Square", name: qsTr("Square") },
+        { key: "3", kind: "Rectangle", name: qsTr("Rectangle") },
+        { key: "4", kind: "Triangle", name: qsTr("Triangle") },
+        { key: "5", kind: "Star", name: qsTr("Star") },
+        { key: "6", kind: "Line", name: qsTr("Line") },
+        { key: "7", kind: "Arrow", name: qsTr("Arrow") },
+        { key: "8", kind: "Dot", name: qsTr("Dot") },
+        { key: "9", kind: "Axes", name: qsTr("Axes") },
+        { key: "0", kind: "NumberPlane", name: qsTr("Number plane") },
+        { key: "G", kind: "plot", name: qsTr("Graph") },
+        { key: "T", kind: "Text", name: qsTr("Text") },
+        { key: "M", kind: "MathTypst", name: qsTr("Equation") }
     ]
 
     function add(kind) {
@@ -83,9 +83,11 @@ ApplicationWindow {
         if (!code.code.activeFocus)
             home()
     }
-    function toggleCode() {
+    // Shown to be read, the keys go on doing what they do, and the same one
+    // hides it again. Return or a click begins typing there.
+    function toggleCode(typing) {
         showCode = !showCode
-        if (showCode)
+        if (showCode && typing)
             code.code.forceActiveFocus()
         else
             home()
@@ -184,15 +186,15 @@ ApplicationWindow {
     Shortcut { sequence: "Space"; enabled: win.keys; onActivated: win.showFilm ? film.item.toggle() : backend.togglePlaying() }
     Shortcut { sequence: "A"; enabled: win.keys; onActivated: backend.animating = !backend.animating }
     Shortcut { sequence: "W"; enabled: win.keys; onActivated: backend.addWait() }
-    Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.toggleCode() }
-    Shortcut { sequence: "Ctrl+E"; enabled: !win.asking; onActivated: win.toggleCode() }
+    Shortcut { sequence: "C"; enabled: win.keys; onActivated: win.toggleCode(false) }
+    Shortcut { sequence: "Ctrl+E"; enabled: !win.asking; onActivated: win.toggleCode(true) }
     Shortcut { sequence: "R"; enabled: win.keys; onActivated: win.preview() }
     Shortcut { sequence: "Ctrl+R"; enabled: !win.asking; onActivated: win.preview() }
     Shortcut { sequence: "Ctrl+Shift+E"; enabled: !win.asking; onActivated: win.wantsExport() }
     Shortcut { sequence: "Tab"; enabled: win.keys; onActivated: backend.selectNext(1) }
     Shortcut { sequence: "Shift+Tab"; enabled: win.keys; onActivated: backend.selectNext(-1) }
     Shortcut { sequence: "Ctrl+A"; enabled: win.keys; onActivated: backend.selectAll() }
-    Shortcut { sequence: "Return"; enabled: win.keys && !win.showCode; onActivated: inspector.editText() }
+    Shortcut { sequence: "Return"; enabled: win.keys; onActivated: win.showCode ? code.code.forceActiveFocus() : inspector.editText() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: backend.removeSelected() }
     Shortcut { sequences: ["+", "="]; enabled: win.keys; onActivated: backend.resize(1.1) }
     Shortcut { sequence: "-"; enabled: win.keys; onActivated: backend.resize(1 / 1.1) }
@@ -254,7 +256,7 @@ ApplicationWindow {
             RowLayout {
                 Layout.fillWidth: true
                 Layout.margins: 10
-                spacing: 8
+                spacing: 4
 
                 Label {
                     objectName: "fileName"
@@ -266,12 +268,10 @@ ApplicationWindow {
                     elide: Text.ElideRight
                     horizontalAlignment: Text.AlignLeft
                 }
-                ComboBox {
+                Choice {
+                    onDone: win.home()
                     visible: backend.sceneNames.length > 1
-                    implicitHeight: 40
                     implicitWidth: 180
-                    focusPolicy: Qt.NoFocus
-                    Material.roundedScale: theme.radius
                     model: backend.sceneNames
                     currentIndex: backend.sceneNames.indexOf(backend.sceneName)
                     onActivated: at => backend.sceneName = backend.sceneNames[at]
@@ -280,17 +280,25 @@ ApplicationWindow {
                     objectName: "animate"
                     text: qsTr("Animate")
                     hint: qsTr("Changes become movement (A)")
+                    plain: true
+                    mode: true
                     checked: backend.animating
                     onClicked: backend.animating = !backend.animating
                 }
-                ActionButton { objectName: "codeButton"; text: qsTr("Code"); hint: "C"; checked: win.showCode; onClicked: win.toggleCode() }
+                ActionButton { objectName: "codeButton"; text: qsTr("Code"); hint: "C"; plain: true; checked: win.showCode; onClicked: win.toggleCode(false) }
                 ActionButton {
+                    id: previewButton
                     objectName: "previewButton"
+                    plain: true
+                    // As wide with either word, so that nothing beside it moves.
+                    TextMetrics { id: either; font: previewButton.contentItem.font; text: qsTr("Preview") }
+                    TextMetrics { id: or_; font: either.font; text: qsTr("Stop") }
+                    implicitWidth: Math.ceil(Math.max(either.advanceWidth, or_.advanceWidth)) + 26
                     text: backend.manim.running ? qsTr("Stop") : qsTr("Preview")
                     hint: qsTr("Render with Manim (R)")
                     onClicked: backend.manim.running ? backend.manim.cancel() : win.preview()
                 }
-                ActionButton { text: qsTr("Export"); hint: "Ctrl+Shift+E"; strong: true; enabled: !backend.manim.running; onClicked: win.wantsExport() }
+                ActionButton { text: qsTr("Export"); hint: "Ctrl+Shift+E"; Layout.leftMargin: 4; enabled: !backend.manim.running; onClicked: win.wantsExport() }
             }
 
             GridLayout {
@@ -324,9 +332,10 @@ ApplicationWindow {
                                 width: 40
                                 implicitHeight: Math.max(14, Math.min(36, (shelf.height - 4 - 4 * rack.across) / rack.across))
                                 height: implicitHeight
-                                leftPadding: 0
-                                rightPadding: 0
-                                text: modelData.sign
+                                padding: 0
+                                plain: true
+                                beside: true
+                                contentItem: Item { ToolSign { anchors.centerIn: parent; height: Math.min(16, tool.height - 2); kind: tool.modelData.kind } }
                                 hint: modelData.name + " (" + modelData.key + ")"
                                 Accessible.name: modelData.name
                                 onClicked: win.add(modelData.kind)
@@ -341,9 +350,20 @@ ApplicationWindow {
                     Layout.row: 0
                     Layout.column: 1
                     Layout.fillWidth: true
+                    Layout.rightMargin: 8
+                    Layout.bottomMargin: win.stacked ? 8 : 0
                     Layout.fillHeight: !win.stacked
                     Layout.preferredHeight: win.stacked ? Math.min(win.roomAcross * 9 / 16, win.roomDown - win.panelHeight) : -1
 
+                    // The frame's edge, where the desktop is as dark as it.
+                    Rectangle {
+                        x: stage.frame.x - 1
+                        y: stage.frame.y - 1
+                        width: stage.frame.width + 2
+                        height: stage.frame.height + 2
+                        color: "transparent"
+                        border.color: Qt.alpha(theme.foreground, 0.14)
+                    }
                     Stage {
                         id: stage
                         objectName: "stage"
@@ -451,10 +471,10 @@ ApplicationWindow {
                                     visible: marks.ends.length === 0
                                     width: marks.boxes.length === 1 ? 2 * marks.hold(modelData.width) : modelData.width + 12
                                     height: marks.boxes.length === 1 ? 2 * marks.hold(modelData.height) : modelData.height + 12
-                                    x: modelData.x + modelData.width / 2 - width / 2
-                                    y: modelData.y + modelData.height / 2 - height / 2
+                                    x: Math.round(modelData.x + modelData.width / 2 - width / 2)
+                                    y: Math.round(modelData.y + modelData.height / 2 - height / 2)
                                     color: "transparent"
-                                    border.width: 2
+                                    border.width: marks.boxes.length === 1 ? 2 : 1
                                     border.color: theme.accent
                                     radius: Math.min(4, theme.radius)
                                 }
@@ -520,13 +540,16 @@ ApplicationWindow {
                     Rectangle {
                         objectName: "notice"
                         readonly property string text: backend.manim.running
-                            ? qsTr("Manim is rendering, %1%").arg(Math.round(backend.manim.progress * 100).toLocaleString(Qt.locale(translator.language), "f", 0))
+                            ? qsTr("Manim is rendering, %1%").arg(Math.min(99, Math.floor(backend.manim.progress * 100)).toLocaleString(Qt.locale(translator.language), "f", 0))
                             : win.showFilm ? qsTr("Manim's preview. Escape goes back.")
                             : backend.problem !== "" ? (backend.problemLine > 0 ? qsTr("Line %1: %2").arg(backend.problemLine).arg(backend.problem) : backend.problem)
                             : backend.codeSteps > 0 ? qsTr("%Ln steps only show in Manim's preview", "", backend.codeSteps) : ""
                         visible: text !== "" && opacity > 0
-                        // Over the film only long enough to be read.
-                        opacity: win.showFilm && !backend.manim.running && !reading.running ? 0 : 1
+                        // What isn't wrong stays only long enough to be read.
+                        readonly property int unseen: backend.codeSteps
+                        onUnseenChanged: reading.restart()
+                        Component.onCompleted: reading.restart()
+                        opacity: (win.showFilm || backend.problem === "") && !backend.manim.running && !reading.running ? 0 : 1
                         Behavior on opacity { NumberAnimation { duration: 300 } }
                         Timer { id: reading; interval: 4000 }
                         Connections { target: win; function onShowFilmChanged() { if (win.showFilm) reading.restart() } }
@@ -579,7 +602,14 @@ ApplicationWindow {
                     Layout.preferredWidth: win.stacked ? win.roomAcross : win.panelWidth
                     Layout.fillWidth: win.stacked
                     Layout.fillHeight: true
-                    color: theme.colors.lighter_background || theme.background
+                    color: theme.background
+                    Rectangle {
+                        anchors.left: parent.left
+                        anchors.top: parent.top
+                        width: win.stacked ? parent.width : 1
+                        height: win.stacked ? 1 : parent.height
+                        color: Qt.alpha(theme.foreground, 0.12)
+                    }
 
                     StackLayout {
                         anchors.fill: parent
@@ -587,6 +617,7 @@ ApplicationWindow {
                         Inspector {
                             id: inspector
                             onDone: win.home()
+                            onShowKeys: help.open()
                             onShowLine: line => { win.showCode = true; code.showLine(line) }
                         }
                         CodePane {
@@ -607,26 +638,40 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.topMargin: 1
                     spacing: 0
-                    ColumnLayout {
+                    // In line with the ruler and the steps beside it.
+                    Item {
                         Layout.preferredWidth: 104
                         Layout.maximumWidth: 104
+                        Layout.fillHeight: true
                         Layout.leftMargin: 12
-                        spacing: 6
+                        Layout.rightMargin: 12
+                        Label {
+                            y: 6
+                            width: parent.width
+                            horizontalAlignment: Text.AlignHCenter
+                            text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
+                                                  .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
+                            font.pixelSize: theme.textSize - 1
+                            color: theme.secondary
+                        }
                         ActionButton {
                             objectName: "play"
-                            Layout.fillWidth: true
+                            y: 28
+                            width: parent.width
                             text: (win.showFilm ? film.item.playing : backend.playing) ? qsTr("Pause") : qsTr("Play")
                             hint: qsTr("Space")
                             onClicked: win.showFilm ? film.item.toggle() : backend.togglePlaying()
                         }
-                        ActionButton { visible: win.timelineHeight > 118; Layout.fillWidth: true; leftPadding: 6; rightPadding: 6; text: qsTr("Add pause"); hint: "W"; onClicked: backend.addWait() }
-                        Label {
-                            Layout.fillWidth: true
-                            horizontalAlignment: Text.AlignHCenter
-                            text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
-                                                  .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
-                            font.pixelSize: theme.textSize
-                            color: theme.secondary
+                        ActionButton {
+                            visible: win.timelineHeight > 110
+                            y: 64
+                            width: parent.width
+                            leftPadding: 6
+                            rightPadding: 6
+                            plain: true
+                            text: qsTr("Add pause")
+                            hint: "W"
+                            onClicked: backend.addWait()
                         }
                     }
                     TimelinePane {
@@ -685,7 +730,7 @@ ApplicationWindow {
         Overlay.modal: Rectangle { color: Qt.rgba(0, 0, 0, 0.55) }
         background: Rectangle {
             color: theme.background
-            border.color: theme.colors.selection
+            border.color: Qt.alpha(theme.foreground, 0.2)
             radius: theme.radius
         }
         ColumnLayout {
@@ -829,6 +874,10 @@ ApplicationWindow {
             Layout.preferredHeight: 220
             clip: true
             TextArea {
+                // The style leaves room above for a label it doesn't have.
+                topInset: 0
+                topPadding: 10
+                bottomPadding: 10
                 readOnly: true
                 text: backend.manim.log
                 font.family: "monospace"
@@ -850,7 +899,7 @@ ApplicationWindow {
             contentHeight: keysGrid.implicitHeight
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: keysGrid.implicitHeight > win.height - 130 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
+            ScrollBar.vertical: Bar { policy: keysGrid.implicitHeight > win.height - 130 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff }
             GridLayout {
                 id: keysGrid
                 columns: win.width < 760 ? 2 : 4
@@ -872,18 +921,18 @@ ApplicationWindow {
                         "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
                         "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
                         "← → ↑ ↓", qsTr("Move the object, further with Shift"), "[ ]", qsTr("Move the step"),
-                        "F", qsTr("Move along a curve"), "N", qsTr("Start another move"),
-                        "L", qsTr("Attach one object to another, or detach it"), "R", qsTr("Preview with Manim"),
-                        "K", qsTr("Keep a line on a graph, or between two objects"), "I", qsTr("Turn one object into another"),
-                        "X", qsTr("Fade out"), "J", qsTr("Play with the one before"),
-                        "+ −", qsTr("Resize"), "Ctrl+Shift+E", qsTr("Export"),
-                        ", .", qsTr("Turn"), "Ctrl+Z", qsTr("Undo"),
-                        "A", qsTr("Animate changes"), "Ctrl+Shift+Z", qsTr("Redo"),
-                        "Return", qsTr("Edit the text"), "Ctrl+N Ctrl+O", qsTr("New or open"),
-                        "Ctrl+D", qsTr("Duplicate"), "Ctrl+S", qsTr("Save"),
-                        "Delete", qsTr("Delete"), "Ctrl+Shift+S", qsTr("Save as"),
-                        "C, Ctrl+E", qsTr("Show or hide the code"), "Escape", qsTr("Leave the code, or stop"),
-                        "?, F1", qsTr("Show or hide the shortcuts"), "Q, Ctrl+Q", qsTr("Quit")
+                        "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
+                        ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),
+                        "A", qsTr("Animate changes"), "Ctrl+Shift+E", qsTr("Export"),
+                        "N", qsTr("Start another move"), "C, Ctrl+E", qsTr("Show or hide the code"),
+                        "F", qsTr("Move along a curve"), "Ctrl+Z", qsTr("Undo"),
+                        "L", qsTr("Attach one object to another, or detach it"), "Ctrl+Shift+Z", qsTr("Redo"),
+                        "K", qsTr("Keep a line on a graph, or between two objects"), "Ctrl+S", qsTr("Save"),
+                        "I", qsTr("Turn one object into another"), "Ctrl+Shift+S", qsTr("Save as"),
+                        "X", qsTr("Fade out"), "Ctrl+N Ctrl+O", qsTr("New or open"),
+                        "Return", qsTr("Edit the text"), "Escape", qsTr("Leave the code, or stop"),
+                        "Ctrl+D", qsTr("Duplicate"), "?, F1", qsTr("Show or hide the shortcuts"),
+                        "Delete", qsTr("Delete"), "Q, Ctrl+Q", qsTr("Quit")
                     ])
                     delegate: Label {
                         required property string modelData
@@ -891,7 +940,7 @@ ApplicationWindow {
                         text: modelData
                         font.pixelSize: theme.textSize + 1
                         font.bold: index % 2 === 0
-                        color: index % 2 === 0 ? theme.accent : theme.foreground
+                        color: index % 2 === 0 ? theme.foreground : theme.secondary
                         horizontalAlignment: Text.AlignLeft
                     }
                 }
