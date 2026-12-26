@@ -88,8 +88,66 @@ private slots:
         QCOMPARE(s.at(1).objects.value("a").bounds().width(), 4.0);
     }
 
+    void drawsGraphsOnTheirAxes() {
+        const Scene s = Scene::read(scene("axes = Axes(x_range=[0, 4], y_range=[0, 4, 2], x_length=8, y_length=4, tips=False).move_to([1, 1, 0])\n"
+                                          "graph = axes.plot(lambda x: x**2 / 4 + np.sin(0), color=RED)\ndot = Dot(axes.c2p(4, 4))\nself.add(axes, graph, dot)"));
+        QCOMPARE(s.understoodSteps(), 4);
+        const World world = s.at(0);
+        const QPainterPath path = world.objects.value("graph").parts[0].path;
+        QVERIFY(near(path.currentPosition(), world.objects.value("dot").center()));
+        QVERIFY(near(world.objects.value("axes").center(), {1, 1}));
+    }
+
+    void liftsThePenWhereAFunctionHasNoValue() {
+        const Scene s = Scene::read(scene("a = Axes()\ng = a.plot(lambda x: 1 / x)\nh = a.plot(lambda x: np.log(x))\nb = a.plot(lambda x: open(x))\n"
+                                          "c = a.plot(lambda x: missing(x) + 1)\nd = Axes(x_range=[0, 1e9, 1e-9])"));
+        QVERIFY(s.steps[1].understood && s.steps[2].understood);
+        QVERIFY(!s.steps[3].understood && !s.steps[4].understood && !s.steps[5].understood);
+        QCOMPARE(s.at(0).objects.value("g").parts[0].path.toSubpathPolygons().size(), 2);
+    }
+
+    void addsAGraphWithAxesOrOnThem() {
+        const QString text = Editor::starter();
+        const QString made = Editor(text, Scene::read(text)).addGraph({}, 0).applied(text);
+        const Scene s = Scene::read(made);
+        QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        QVERIFY(s.at(2).shown.contains("graph"));
+        const Edit second = Editor(made, s).addGraph("axes", 2);
+        QCOMPARE(second.name, QString("graph2"));
+        QCOMPARE(second.applied(made).count("Axes("), 1);
+    }
+
+    void animatesSeveralInOnePlay() {
+        const QString text = scene("a = Circle()\nb = Square()\nself.add(a, b)\nself.wait()");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        const Edit edit = editor.together({editor.place("a", {1, 0}, 1, true), editor.place("b", {2, 0}, 1, true)}, 1);
+        const QString once = edit.applied(text);
+        QVERIFY2(once.contains("self.play(a.animate.move_to([1, 0, 0]), b.animate.move_to([2, 0, 0]))"), qPrintable(once));
+        QCOMPARE(edit.time, 2.0);
+        // One of them alone, then both: still the one play.
+        const Scene after = Scene::read(once);
+        const Editor again(once, after);
+        const QString twice = again.together({again.place("a", {3, 0}, 2, true), again.place("b", {4, 0}, 2, true)}, 2).applied(once);
+        QCOMPARE(twice.count("self.play"), 1);
+        const QString one = editor.place("a", {1, 0}, 1, true).applied(text);
+        const Scene oneScene = Scene::read(one);
+        const Editor joining(one, oneScene);
+        const QString joined = joining.together({joining.place("a", {5, 0}, 2, true), joining.place("b", {4, 0}, 2, true)}, 2).applied(one);
+        QVERIFY2(joined.contains("self.play(a.animate.move_to([5, 0, 0]), b.animate.move_to([4, 0, 0]))"), qPrintable(joined));
+    }
+
+    void sizesAcrossAndUpApart() {
+        const QString text = scene("r = Rectangle(width=2, height=1)\nself.add(r)");
+        const Scene s = Scene::read(text);
+        QVERIFY(Editor(text, s).resize("r", 2, 1, 0, false).applied(text).contains("width=4, height=1)"));
+        const QString turned = scene("r = Rectangle(width=2, height=1).rotate(PI / 2)\nself.add(r)");
+        const Scene t = Scene::read(turned);
+        QVERIFY(Editor(turned, t).resize("r", 2, 1, 0, false).applied(turned).contains("width=4, height=2)"));
+    }
+
     void marksWhatOnlyManimShows() {
-        const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = Axes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
+        const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = ThreeDAxes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
         QCOMPARE(s.steps.size(), 5);
         QCOMPARE(s.understoodSteps(), 2);
         QCOMPARE(s.duration, 3.0);
@@ -137,7 +195,7 @@ private slots:
         const QString once = first.applied(text);
         QCOMPARE(first.time, 2.0);
         const QString twice = Editor(once, Scene::read(once)).place("a", {3, 1}, 2, true).applied(once);
-        const QString grown = Editor(twice, Scene::read(twice)).resize("a", 2, 2, true).applied(twice);
+        const QString grown = Editor(twice, Scene::read(twice)).resize("a", 2, 2, 2, true).applied(twice);
         QVERIFY2(grown.contains("self.wait()\n        self.play(a.animate.move_to([3, 1, 0]).scale(2))\n"), qPrintable(grown));
         QVERIFY(near(center(Scene::read(grown), "a", 2), {3, 1}));
     }
@@ -151,7 +209,7 @@ private slots:
     void turnsAndSizesAndPaints() {
         const Scene s = Scene::read(moving);
         const Editor editor(moving, s);
-        QVERIFY(editor.resize("circle", 1.5, 1, false).applied(moving).contains("radius=1.5"));
+        QVERIFY(editor.resize("circle", 1.5, 1.5, 1, false).applied(moving).contains("radius=1.5"));
         QVERIFY(editor.paint("circle", "RED", 1, false).applied(moving).contains("color=RED"));
         const QString turned = editor.turn("circle", 15, 1, false).applied(moving);
         QVERIFY(turned.contains(".rotate(15 * DEGREES)"));
@@ -161,12 +219,12 @@ private slots:
 
     void removesAnObjectAndItsAnimations() {
         const QString text = scene("a = Circle()\nb = Square()\nself.play(Create(a), Create(b), run_time=2)\nself.play(FadeOut(a))\nself.wait(1)");
-        const QString after = Editor(text, Scene::read(text)).removeObject("a").applied(text);
+        const QString after = Editor(text, Scene::read(text)).removeObjects({"a"}).applied(text);
         QCOMPARE(after, scene("b = Square()\nself.play(Create(b), run_time=2)\nself.wait(1)"));
         const QString used = scene("a = Circle()\nb = Square().next_to(a, UP)\nself.add(a, b)");
-        QVERIFY(Editor(used, Scene::read(used)).removeObject("a").error.contains("line 7"));
+        QVERIFY(Editor(used, Scene::read(used)).removeObjects({"a"}).error.contains("line 7"));
         const QString only = scene("a = Circle()");
-        QCOMPARE(Editor(only, Scene::read(only)).removeObject("a").applied(only), scene("pass"));
+        QCOMPARE(Editor(only, Scene::read(only)).removeObjects({"a"}).applied(only), scene("pass"));
     }
 
     void timesAndOrdersSteps() {

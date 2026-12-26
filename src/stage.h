@@ -12,8 +12,8 @@ class Stage : public QQuickPaintedItem {
     Q_OBJECT
     Q_PROPERTY(Backend *source READ backend WRITE setBackend NOTIFY backendChanged)
     Q_PROPERTY(QRectF frame READ frame NOTIFY frameChanged)
-    // The selected object's box, in this item's pixels.
-    Q_PROPERTY(QRectF selection READ selection NOTIFY painted)
+    // The boxes of the selected objects, in this item's pixels.
+    Q_PROPERTY(QVariantList boxes READ boxes NOTIFY painted)
 
 public:
     explicit Stage(QQuickItem *parent = nullptr);
@@ -21,9 +21,10 @@ public:
     Backend *backend() const { return m_backend; }
     void setBackend(Backend *backend);
     QRectF frame() const;
-    QRectF selection() const;
+    QVariantList boxes() const;
 
     Q_INVOKABLE QPointF toScene(QPointF point) const;
+    Q_INVOKABLE QPointF toItem(QPointF point) const;
     // The topmost object here, or nothing.
     Q_INVOKABLE QString objectAt(QPointF point) const;
 

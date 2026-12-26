@@ -197,6 +197,8 @@ public:
         case Node::Number:
             return node->number;
         case Node::Name:
+            if (node->text == m_parameter && !m_parameter.isEmpty())
+                return m_argument;
             if (node->text == "PI")
                 return pi;
             if (node->text == "TAU")
@@ -227,10 +229,12 @@ public:
                 value = std::pow(*a, *b);
             return std::isfinite(value) ? std::optional(value) : std::nullopt;
         }
+        case Node::Call:
+            return function(*node);
         case Node::Attribute:
             if (node->children[0].kind == Node::Name && (node->children[0].text == "np" || node->children[0].text == "math")
-                && node->text == "pi")
-                return pi;
+                && (node->text == "pi" || node->text == "e"))
+                return node->text == "e" ? std::exp(1.0) : pi;
             if (const Object *object = objectAt(&node->children[0])) {
                 if (node->text == "width")
                     return object->bounds().width();
@@ -241,6 +245,43 @@ public:
         default:
             return {};
         }
+    }
+
+    // np.sin(x), math.sqrt(x), abs(x)…
+    std::optional<double> function(const Node &call) {
+        const Node &callee = call.children[0];
+        const bool library = callee.kind == Node::Attribute && callee.children[0].kind == Node::Name
+            && (callee.children[0].text == "np" || callee.children[0].text == "math");
+        if (call.children.size() != 2 || !(library || (callee.kind == Node::Name && callee.text == "abs")))
+            return {};
+        using Function = double (*)(double);
+        static const QHash<QString, Function> functions{
+            {"sin", std::sin},       {"cos", std::cos},       {"tan", std::tan},       {"arcsin", std::asin}, {"asin", std::asin},
+            {"arccos", std::acos},   {"acos", std::acos},     {"arctan", std::atan},   {"atan", std::atan},   {"sinh", std::sinh},
+            {"cosh", std::cosh},     {"tanh", std::tanh},     {"exp", std::exp},       {"log", std::log},     {"log2", std::log2},
+            {"log10", std::log10},   {"sqrt", std::sqrt},     {"abs", std::fabs},      {"fabs", std::fabs},   {"floor", std::floor},
+            {"ceil", std::ceil},
+        };
+        const auto found = functions.constFind(callee.text);
+        const auto argument = number(&call.children[1]);
+        if (found == functions.constEnd()) {
+            m_strange = true;
+            return {};
+        }
+        if (!argument)
+            return {};
+        const double value = (*found)(*argument);
+        return std::isfinite(value) ? std::optional(value) : std::nullopt;
+    }
+
+    std::optional<double> valueAt(const Node &function, double x) {
+        if (function.kind != Node::Lambda)
+            return {};
+        m_parameter = function.text;
+        m_argument = x;
+        const auto value = number(&function.children[0]);
+        m_parameter.clear();
+        return value;
     }
 
     std::optional<QPointF> point(const Node *node) {
@@ -294,6 +335,10 @@ public:
             const Object *object = objectAt(&method.children[0]);
             if (!object)
                 return {};
+            if ((method.text == "c2p" || method.text == "coords_to_point") && isGrid(object->kind) && given.size() >= 2) {
+                const auto x = number(given[0]), y = number(given[1]);
+                return x && y ? std::optional(object->coordinates.map(QPointF(*x, *y))) : std::nullopt;
+            }
             const QRectF box = object->bounds();
             static const QHash<QString, QPointF> sides{
                 {"get_center", {0, 0}}, {"get_top", {0, 1}}, {"get_bottom", {0, -1}}, {"get_left", {-1, 0}}, {"get_right", {1, 0}},
@@ -356,7 +401,7 @@ public:
     // The object a constructor and the methods after it make.
     std::optional<Object> make(const Node &node) {
         const Node *root = chainRoot(node);
-        if (!root || root->children[0].kind != Node::Name)
+        if (!root || (root->children[0].kind != Node::Name && !isPlot(*root)))
             return {};
         // `other.copy()` and the like start from an object, not a class.
         const QString kind = root->children[0].text;
@@ -364,10 +409,149 @@ public:
             return {};
         Object object;
         object.kind = kind;
-        construct(object, *root);
+        if (kind == "plot") {
+            const Object *axes = objectAt(&root->children[0].children[0]);
+            if (!axes || !isGrid(axes->kind) || !plot(object, *axes, *root))
+                return {};
+        } else if (isGrid(kind)) {
+            grid(object, *root);
+        } else {
+            construct(object, *root);
+        }
         for (const Node *call : chainCalls(node))
             apply(object, *call);
         return object;
+    }
+
+    struct Range {
+        double from, to, step;
+    };
+    Range range(const Node *node, Range fallback) {
+        if (!node)
+            return fallback;
+        const auto from = node->kind == Node::List && node->children.size() >= 2 ? number(&node->children[0]) : std::nullopt;
+        const auto to = from ? number(&node->children[1]) : std::nullopt;
+        const auto step = to && node->children.size() > 2 ? number(&node->children[2]) : std::optional(1.0);
+        // Ticks past counting would be a gray bar, and take forever.
+        if (!to || !step || *to <= *from || *step <= 0 || (*to - *from) / *step > 1000) {
+            unknown = true;
+            return fallback;
+        }
+        return {*from, *to, *step};
+    }
+
+    static Part stroke(QPointF from, QPointF to, double width, const QColor &color = Qt::white) {
+        Part part;
+        part.path.moveTo(from);
+        part.path.lineTo(to);
+        part.strokeWidth = width;
+        part.stroke = part.fill = color;
+        return part;
+    }
+
+    // Axes and NumberPlane, line for line as Manim lays them out.
+    void grid(Object &object, const Node &call) {
+        const bool plane = object.kind == "NumberPlane";
+        static const QSet<QString> understood{"x_range", "y_range", "x_length", "y_length", "tips"};
+        for (int i = 1; i < call.children.size(); ++i)
+            unknown |= !call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword);
+        const Range x = range(constructorArgument(call, "x_range"), plane ? Range{-frameWidth / 2, frameWidth / 2, 1} : Range{-7, 7, 1});
+        const Range y = range(constructorArgument(call, "y_range"), plane ? Range{-frameHeight / 2, frameHeight / 2, 1} : Range{-4, 4, 1});
+        const double width = std::max(0.01, numberOr(constructorArgument(call, "x_length"), plane ? x.to - x.from : 12));
+        const double height = std::max(0.01, numberOr(constructorArgument(call, "y_length"), plane ? y.to - y.from : 6));
+        const Node *tipsNode = call.argument("tips");
+        const bool tips = !plane && !(tipsNode && tipsNode->text == "False");
+        const double sx = width / (x.to - x.from), sy = height / (y.to - y.from);
+        object.coordinates = QTransform(sx, 0, 0, sy, -sx * (x.from + x.to) / 2, -sy * (y.from + y.to) / 2);
+        object.range = {x.from, x.to};
+        // The axes cross at zero, or at the end nearest to it.
+        const double cx = std::clamp(0.0, x.from, x.to), cy = std::clamp(0.0, y.from, y.to);
+        const QTransform &map = object.coordinates;
+        auto marks = [](const Range &range) {
+            QList<double> values;
+            // Counted from zero when it is inside, as Manim does.
+            const double base = range.from < 0 && range.to > 0 ? 0 : range.from;
+            for (double k = std::ceil((range.from - base) / range.step - 1e-9); base + k * range.step <= range.to + 1e-9; ++k)
+                values << base + k * range.step;
+            return values;
+        };
+        if (plane) {
+            // Manim lays the lines from the middle out, one way and then the
+            // other, which shows as they are drawn.
+            auto outward = [&](const Range &range) {
+                QList<double> values = marks(range);
+                const auto below = std::partition_point(values.begin(), values.end(), [](double at) { return at < -1e-9; });
+                std::reverse(values.begin(), below);
+                std::rotate(values.begin(), below, values.end());
+                return values;
+            };
+            const QColor blue = manimColor("BLUE_D");
+            for (const double at : outward(y))
+                if (at > y.from + 1e-9 && at < y.to - 1e-9)
+                    object.parts << stroke(map.map(QPointF(x.from, at)), map.map(QPointF(x.to, at)), 2, blue);
+            for (const double at : outward(x))
+                if (at > x.from + 1e-9 && at < x.to - 1e-9)
+                    object.parts << stroke(map.map(QPointF(at, y.from)), map.map(QPointF(at, y.to)), 2, blue);
+        }
+        auto axis = [&](bool across) {
+            const Range &range = across ? x : y;
+            const double other = across ? cy : cx;
+            auto place = [&](double value) { return map.map(across ? QPointF(value, other) : QPointF(other, value)); };
+            const QPointF along = across ? QPointF(1, 0) : QPointF(0, 1), side = across ? QPointF(0, 1) : QPointF(1, 0);
+            const QPointF end = place(range.to);
+            object.parts << stroke(place(range.from), tips ? end - along * 0.35 : end, 2);
+            if (tips) {
+                Part tip;
+                tip.path = polygon({end, end - along * 0.35 + side * 0.175, end - along * 0.35 - side * 0.175});
+                tip.strokeWidth = 2;
+                tip.fillOpacity = 1;
+                object.parts << tip;
+            }
+            if (plane)
+                return;
+            const double origin = across ? cx : cy;
+            for (const double at : marks(range))
+                if (std::abs(at - origin) > 1e-9 && !(tips && at > range.to - 1e-9))
+                    object.parts << stroke(place(at) - side * 0.1, place(at) + side * 0.1, 2);
+        };
+        axis(true);
+        axis(false);
+    }
+
+    bool plot(Object &object, const Object &axes, const Node &call) {
+        const Node *function = constructorArgument(call, "function");
+        if (!function || function->kind != Node::Lambda)
+            return false;
+        static const QSet<QString> understood{"function", "x_range", "color", "stroke_width", "stroke_opacity"};
+        for (int i = 1; i < call.children.size(); ++i)
+            unknown |= !call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword);
+        const Range over = range(constructorArgument(call, "x_range"), {axes.range.x(), axes.range.y(), 1});
+        Part part;
+        bool drawing = false, any = false;
+        constexpr int samples = 240;
+        m_strange = false;
+        for (int i = 0; i <= samples; ++i) {
+            const double x = over.from + (over.to - over.from) * i / samples;
+            const auto y = valueAt(*function, x);
+            // Off to infinity, the pen lifts.
+            if (!y || std::abs(*y) > 1e4) {
+                drawing = false;
+                continue;
+            }
+            const QPointF at = axes.coordinates.map(QPointF(x, *y));
+            drawing ? part.path.lineTo(at) : part.path.moveTo(at);
+            drawing = any = true;
+        }
+        if (!any || m_strange)
+            return false;
+        const Node *paint = call.argument("color");
+        const QColor given = color(paint);
+        unknown |= paint && !given.isValid();
+        part.stroke = part.fill = given.isValid() ? given : QColor(Qt::white);
+        part.strokeWidth = numberOr(call.argument("stroke_width"), 4);
+        part.strokeOpacity = numberOr(call.argument("stroke_opacity"), 1);
+        object.parts = {part};
+        return true;
     }
 
     void construct(Object &object, const Node &call) {
@@ -671,6 +855,7 @@ public:
                     apply(target, *call);
             w.show(animation.target);
             object.parts = mixObjects(before.parts, target.parts, t);
+            object.coordinates = target.coordinates;
         } else if (appearing().contains(kind)) {
             w.show(animation.target);
             if (kind == "FadeIn") {
@@ -852,6 +1037,11 @@ public:
 
 private:
     World &w;
+    // The parameter of the function being drawn, and its value just now.
+    QString m_parameter;
+    double m_argument = 0;
+    // The function calls one this doesn't know.
+    bool m_strange = false;
 };
 
 Animation readAnimation(const Node &node) {
@@ -951,6 +1141,7 @@ QRectF Object::bounds() const {
 void Object::transform(const QTransform &transform) {
     for (Part &part : parts)
         part.path = transform.map(part.path);
+    coordinates *= transform;
 }
 
 void Object::moveTo(QPointF point) {
@@ -976,14 +1167,24 @@ QStringList positionalNames(const QString &kind) {
         {"Arrow", {"start", "end"}},
         {"Text", {"text"}},
         {"MathTypst", {"math_expression"}},
+        {"Axes", {"x_range", "y_range", "x_length", "y_length"}},
+        {"NumberPlane", {"x_range", "y_range", "x_length", "y_length"}},
+        {"plot", {"function", "x_range"}},
     };
     return names.value(kind);
 }
 
 bool isKnownKind(const QString &kind) {
     static const QSet<QString> kinds{"Circle", "Dot",  "Ellipse", "Square", "Rectangle", "Triangle",
-                                     "Star",   "Line", "Arrow",   "Text",   "MathTypst"};
+                                     "Star",   "Line", "Arrow",   "Text",   "MathTypst", "Axes",     "NumberPlane", "plot"};
     return kinds.contains(kind);
+}
+
+bool isGrid(const QString &kind) { return kind == "Axes" || kind == "NumberPlane"; }
+
+// `axes.plot(…)`, by its name.
+bool isPlot(const Node &node) {
+    return node.isMethodCall() && node.children[0].text == "plot" && node.children[0].children[0].kind == Node::Name;
 }
 
 const Node *constructorArgument(const Node &constructor, const QString &name) {
@@ -995,7 +1196,7 @@ const Node *constructorArgument(const Node &constructor, const QString &name) {
 
 const Node *chainRoot(const Node &node) {
     const Node *at = &node;
-    while (at->isMethodCall())
+    while (at->isMethodCall() && !isPlot(*at))
         at = &at->children[0].children[0];
     return at->kind == Node::Call ? at : nullptr;
 }
@@ -1003,7 +1204,7 @@ const Node *chainRoot(const Node &node) {
 QList<const Node *> chainCalls(const Node &node) {
     QList<const Node *> calls;
     const Node *at = &node;
-    while (at->kind == Node::Call || at->kind == Node::Attribute) {
+    while ((at->kind == Node::Call || at->kind == Node::Attribute) && !isPlot(*at)) {
         if (at->isMethodCall()) {
             calls.prepend(at);
             at = &at->children[0].children[0];

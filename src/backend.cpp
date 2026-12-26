@@ -126,8 +126,7 @@ void Backend::read() {
         m_scene = scene;
     if (m_selectedStep >= m_scene.steps.size())
         m_selectedStep = -1;
-    if (!m_selected.isEmpty() && !m_scene.definition(m_selected))
-        m_selected.clear();
+    m_selection.removeIf([this](const QString &name) { return !m_scene.definition(name); });
     m_time = std::min(m_time, m_scene.duration);
     emit sceneChanged();
     refreshWorld();
@@ -144,7 +143,7 @@ void Backend::setSceneName(const QString &name) {
         return;
     m_wantedScene = name;
     m_scene = Scene::read(m_source, name);
-    m_selected.clear();
+    m_selection.clear();
     m_selectedStep = -1;
     m_time = 0;
     emit sceneChanged();
@@ -224,13 +223,45 @@ void Backend::setAnimating(bool animating) {
         return;
     m_animating = animating;
     emit animatingChanged();
+    emit selectionChanged();
 }
 
 void Backend::select(const QString &name) {
-    if (name == m_selected && m_selectedStep < 0)
+    const QStringList now = name.isEmpty() ? QStringList() : QStringList{name};
+    if (now == m_selection && m_selectedStep < 0)
         return;
-    m_selected = name;
+    m_selection = now;
     m_selectedStep = -1;
+    emit selectionChanged();
+}
+
+void Backend::toggle(const QString &name) {
+    if (name.isEmpty())
+        return;
+    if (!m_selection.removeOne(name))
+        m_selection << name;
+    m_selectedStep = -1;
+    emit selectionChanged();
+}
+
+void Backend::selectAll() {
+    m_selection = m_world.shown;
+    m_selectedStep = -1;
+    emit selectionChanged();
+}
+
+void Backend::selectIn(QPointF from, QPointF to) {
+    const QRectF box = QRectF(from, to).normalized();
+    m_selection.clear();
+    m_selectedStep = -1;
+    for (const QString &name : std::as_const(m_world.shown)) {
+        const Object object = m_world.objects.value(name);
+        const QRectF each = object.bounds();
+        // A grid behind everything is picked by going round it.
+        const bool grid = isGrid(object.kind);
+        if (grid ? box.contains(each) : each.left() <= box.right() && each.right() >= box.left() && each.top() <= box.bottom() && each.bottom() >= box.top())
+            m_selection << name;
+    }
     emit selectionChanged();
 }
 
@@ -238,7 +269,7 @@ void Backend::selectStep(int step) {
     if (step >= m_scene.steps.size())
         return;
     m_selectedStep = step;
-    m_selected.clear();
+    m_selection.clear();
     emit selectionChanged();
 }
 
@@ -246,7 +277,7 @@ void Backend::selectNext(int direction) {
     const QStringList &shown = m_world.shown;
     if (shown.isEmpty())
         return;
-    const int at = int(shown.indexOf(m_selected));
+    const int at = int(shown.indexOf(selected()));
     select(shown[at < 0 ? (direction > 0 ? 0 : shown.size() - 1) : (at + direction + shown.size()) % shown.size()]);
 }
 
@@ -262,27 +293,43 @@ QVariantMap Backend::properties() const {
                 map["animations"] = each.toMap().value("animations");
         return map;
     }
-    const Step *step = m_scene.definition(m_selected);
-    if (!step || !m_world.objects.contains(m_selected))
+    if (m_selection.size() > 1)
+        return {{"type", "several"}, {"count", m_selection.size()}};
+    const QString name = selected();
+    const Step *step = m_scene.definition(name);
+    if (!step || !m_world.objects.contains(name))
         return {};
-    const Object object = m_world.objects.value(m_selected);
+    const Object object = m_world.objects.value(name);
     const Py::Node *root = chainRoot(step->node);
     static const QHash<QString, QStringList> own{
         {"Circle", {"radius"}},   {"Dot", {"radius"}},        {"Square", {"side_length"}},      {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"n", "outer_radius"}}, {"Text", {"text", "font_size"}}, {"MathTypst", {"math_expression", "font_size"}},
         {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}},
+        {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function"}},
     };
     static const QHash<QString, double> usual{{"radius", 1}, {"side_length", 2}, {"width", 4}, {"height", 2}, {"n", 5},
-                                              {"outer_radius", 1}, {"font_size", 48}, {"fill_opacity", 0}, {"stroke_width", 4}};
+                                              {"outer_radius", 1}, {"font_size", 48}, {"fill_opacity", 0}, {"stroke_width", 4}, {"x_length", 12}, {"y_length", 6}};
+    static const QHash<QString, QString> ranges{{"Axesx_range", "-7, 7, 1"}, {"Axesy_range", "-4, 4, 1"},
+                                                {"NumberPlanex_range", "-7.11, 7.11, 1"}, {"NumberPlaney_range", "-4, 4, 1"}};
     QStringList keys = own.value(object.kind);
     const bool words = object.kind == "Text" || object.kind == "MathTypst";
-    if (!words && object.kind != "Dot" && object.kind != "Line" && object.kind != "Arrow")
+    const bool grid = isGrid(object.kind);
+    if (!words && !grid && object.kind != "Dot" && object.kind != "Line" && object.kind != "Arrow" && object.kind != "plot")
         keys << "fill_opacity";
-    if (!words && object.kind != "Dot")
+    if (!words && !grid && object.kind != "Dot")
         keys << "stroke_width";
     QVariantList fields;
     for (const QString &key : std::as_const(keys)) {
         const Py::Node *node = constructorArgument(*root, key);
+        if (key == "function" || key == "x_range" || key == "y_range") {
+            QString value = ranges.value(object.kind + key);
+            if (node && key == "function")
+                value = m_source.mid(node->children[0].start, node->children[0].end - node->children[0].start);
+            else if (node)
+                value = m_source.mid(node->start, node->end - node->start).remove('[').remove(']').remove('(').remove(')');
+            fields << QVariantMap{{"key", key}, {"value", value}, {"text", key == "function"}, {"plain", true}};
+            continue;
+        }
         const bool text = key == "text" || key == "math_expression";
         QString value = text ? QString() : Editor::number(key == "radius" && object.kind == "Dot" ? 0.08 : object.kind == "Arrow" ? 6 : usual.value(key));
         bool plain = true;
@@ -294,9 +341,13 @@ QVariantMap Backend::properties() const {
         fields << QVariantMap{{"key", key}, {"value", value}, {"text", text}, {"plain", plain}};
     }
     const QPointF at = object.center();
-    QVariantMap map{{"type", "object"}, {"name", m_selected}, {"kind", object.kind}, {"line", step->line}, {"fields", fields},
-                    {"x", at.x()}, {"y", at.y()}, {"shown", m_world.shown.contains(m_selected)},
+    QVariantMap map{{"type", "object"}, {"name", name}, {"kind", object.kind}, {"line", step->line}, {"fields", fields},
+                    {"x", at.x()}, {"y", at.y()}, {"shown", m_world.shown.contains(name)},
                     {"color", object.parts.isEmpty() ? QColor() : words || object.kind == "Dot" ? object.parts[0].fill : object.parts[0].stroke}};
+    // Whether its width and height are its own to set apart.
+    map["free"] = (object.kind == "Rectangle" || object.kind == "Ellipse" || object.kind == "Axes") && !m_animating && !m_source.mid(step->start, step->end - step->start).contains(".rotate(");
+    if (const auto ends = editor().lineEnds(name, m_time))
+        map["ends"] = QVariantList{ends->first, ends->second};
     if (const Py::Node *equation = object.kind == "MathTypst" ? constructorArgument(*root, "math_expression") : nullptr)
         map["error"] = Equations::instance().error(equation->text);
     return map;
@@ -335,14 +386,239 @@ bool Backend::apply(const Edit &edit, bool follows) {
     return true;
 }
 
-void Backend::settle(const QString &name) {
+void Backend::settle(const QStringList &names) {
     for (const Step &step : m_scene.steps)
         if (step.kind == Step::Play && m_time > step.begin + 1e-6 && m_time < step.finish() - 1e-6)
             for (const Animation &animation : step.animations)
-                if (animation.target == name) {
+                if (names.contains(animation.target)) {
                     setTime(step.finish());
                     return;
                 }
+}
+
+QStringList Backend::graphsOn(const QString &axes) const {
+    QStringList graphs;
+    for (const Step &step : m_scene.steps)
+        if (step.kind == Step::Define)
+            if (const Py::Node *root = chainRoot(step.node); root && isPlot(*root) && root->children[0].children[0].text == axes)
+                graphs << step.name;
+    return graphs;
+}
+
+QStringList Backend::carriers(const QStringList &names, bool moving) {
+    QStringList result;
+    for (const QString &name : names) {
+        const Step *step = m_scene.definition(name);
+        const Py::Node *root = step ? chainRoot(step->node) : nullptr;
+        if (root && isPlot(*root) && !m_animating) {
+            result << root->children[0].children[0].text;
+            continue;
+        }
+        result << name;
+        if (!root || !m_animating || !isGrid(root->children[0].text))
+            continue;
+        const QStringList graphs = graphsOn(name);
+        // Each would size and turn about its own middle, and come apart.
+        if (!moving && !graphs.isEmpty()) {
+            emit said(tr("Axes with a graph can only be moved with Animate on"));
+            return {};
+        }
+        for (const QString &graph : graphs)
+            if (m_world.shown.contains(graph))
+                result << graph;
+    }
+    result.removeDuplicates();
+    return result;
+}
+
+void Backend::setGuides(const QVariantList &guides) {
+    if (guides == m_guides)
+        return;
+    m_guides = guides;
+    emit guidesChanged();
+}
+
+void Backend::moveTo(const QList<QPair<QString, QPointF>> &places, bool follows) {
+    QList<Edit> edits;
+    for (const auto &[name, to] : places)
+        edits << editor().place(name, to, m_time, m_animating);
+    if (!edits.isEmpty())
+        apply(editor().together(edits, m_time), follows);
+}
+
+void Backend::beginDrag() {
+    m_dragging = false;
+    m_dragged.clear();
+    m_still.clear();
+    if (m_selection.isEmpty() || !editable())
+        return;
+    settle(m_selection);
+    for (const QString &name : carriers(m_selection, true))
+        if (m_world.objects.contains(name))
+            m_dragged.insert(name, m_world.objects.value(name).bounds());
+    for (const QString &name : std::as_const(m_world.shown)) {
+        const Object object = m_world.objects.value(name);
+        // Its own graph moves along with the axes, so it is no landmark.
+        if (!m_dragged.contains(name) && !m_selection.contains(name) && object.kind != "NumberPlane" && object.kind != "plot")
+            m_still.insert(name, object.bounds());
+    }
+}
+
+void Backend::dragBy(QPointF delta, double reach) {
+    if (m_dragged.isEmpty() || !editable())
+        return;
+    QRectF box;
+    bool first = true;
+    for (const QRectF &each : std::as_const(m_dragged)) {
+        // united() drops a line's box, which has no height.
+        box = first ? each : QRectF(QPointF(std::min(box.left(), each.left()), std::min(box.top(), each.top())),
+                                    QPointF(std::max(box.right(), each.right()), std::max(box.bottom(), each.bottom())));
+        first = false;
+    }
+    box.translate(delta);
+    QVariantList guides;
+    // The nearest of the lines that an edge or the middle could rest on.
+    auto snap = [&](bool across) {
+        const double low = across ? box.left() : box.top(), high = across ? box.right() : box.bottom(), middle = (low + high) / 2;
+        const double edge = (across ? frameWidth : frameHeight) / 2 - 0.5;
+        double best = reach, by = 0, line = 0;
+        auto consider = [&](double mine, double target) {
+            if (std::abs(target - mine) < best) {
+                best = std::abs(target - mine);
+                by = target - mine;
+                line = target;
+            }
+        };
+        consider(middle, 0);
+        consider(low, -edge);
+        consider(high, edge);
+        for (const QRectF &other : std::as_const(m_still)) {
+            const double a = across ? other.left() : other.top(), c = across ? other.right() : other.bottom();
+            consider(middle, (a + c) / 2);
+            for (const double mine : {low, high})
+                for (const double target : {a, c})
+                    consider(mine, target);
+        }
+        if (best < reach)
+            guides << QVariantMap{{"across", across}, {"at", line}};
+        return by;
+    };
+    const double right = snap(true), up = snap(false);
+    delta += QPointF(right, up);
+    setGuides(guides);
+    QList<QPair<QString, QPointF>> places;
+    for (auto it = m_dragged.cbegin(); it != m_dragged.cend(); ++it)
+        places << qMakePair(it.key(), it->center() + delta);
+    // In the order they are on screen, not the hash's, so the code is stable.
+    std::sort(places.begin(), places.end(), [this](const auto &a, const auto &b) { return m_world.shown.indexOf(a.first) < m_world.shown.indexOf(b.first); });
+    moveTo(places, m_dragging);
+    m_dragging = true;
+}
+
+void Backend::dragCorner(double across, double up) {
+    if (!m_dragged.isEmpty() && scale(across, up, m_dragging))
+        m_dragging = true;
+}
+
+void Backend::dragLineEnd(bool end, QPointF to, double reach) {
+    const auto ends = editor().lineEnds(selected(), m_time);
+    if (!ends || !editable())
+        return;
+    // Level or upright with the other end.
+    const QPointF other = end ? ends->first : ends->second;
+    QVariantList guides;
+    if (std::abs(to.x() - other.x()) < reach) {
+        to.setX(other.x());
+        guides << QVariantMap{{"across", true}, {"at", other.x()}};
+    } else if (std::abs(to.y() - other.y()) < reach) {
+        to.setY(other.y());
+        guides << QVariantMap{{"across", false}, {"at", other.y()}};
+    }
+    setGuides(guides);
+    apply(editor().setLineEnd(selected(), end, to), m_dragging);
+    m_dragging = true;
+}
+
+void Backend::endDrag() {
+    m_dragging = false;
+    m_dragged.clear();
+    m_still.clear();
+    setGuides({});
+}
+
+void Backend::align(const QString &where) {
+    if (m_selection.size() < 2 || !editable())
+        return;
+    settle(m_selection);
+    QList<QPair<QString, QRectF>> boxes;
+    double left = 1e9, right = -1e9, low = 1e9, high = -1e9;
+    for (const QString &name : carriers(m_selection, true)) {
+        const QRectF box = m_world.objects.value(name).bounds();
+        boxes << qMakePair(name, box);
+        left = std::min(left, box.left());
+        right = std::max(right, box.right());
+        low = std::min(low, box.top());
+        high = std::max(high, box.bottom());
+    }
+    QList<QPair<QString, QPointF>> places;
+    for (const auto &[name, box] : std::as_const(boxes)) {
+        QPointF to = box.center();
+        if (where == "left")
+            to.setX(left + box.width() / 2);
+        else if (where == "center")
+            to.setX((left + right) / 2);
+        else if (where == "right")
+            to.setX(right - box.width() / 2);
+        else if (where == "bottom")
+            to.setY(low + box.height() / 2);
+        else if (where == "middle")
+            to.setY((low + high) / 2);
+        else
+            to.setY(high - box.height() / 2);
+        places << qMakePair(name, to);
+    }
+    moveTo(places, false);
+}
+
+void Backend::spread(bool across) {
+    if (m_selection.size() < 3 || !editable())
+        return;
+    settle(m_selection);
+    QList<QPair<QString, QRectF>> boxes;
+    double taken = 0;
+    for (const QString &name : carriers(m_selection, true)) {
+        const QRectF box = m_world.objects.value(name).bounds();
+        boxes << qMakePair(name, box);
+        taken += across ? box.width() : box.height();
+    }
+    if (boxes.size() < 3)
+        return;
+    std::sort(boxes.begin(), boxes.end(), [across](const auto &a, const auto &b) {
+        return across ? a.second.center().x() < b.second.center().x() : a.second.center().y() < b.second.center().y();
+    });
+    const QRectF first = boxes.first().second, last = boxes.last().second;
+    const double whole = across ? last.right() - first.left() : last.bottom() - first.top();
+    const double gap = (whole - taken) / double(boxes.size() - 1);
+    double at = across ? first.left() : first.top();
+    QList<QPair<QString, QPointF>> places;
+    for (const auto &[name, box] : std::as_const(boxes)) {
+        const double size = across ? box.width() : box.height();
+        places << qMakePair(name, across ? QPointF(at + size / 2, box.center().y()) : QPointF(box.center().x(), at + size / 2));
+        at += size + gap;
+    }
+    moveTo(places, false);
+}
+
+void Backend::addGraph() {
+    if (!editable())
+        return;
+    QString axes;
+    for (const QString &name : m_world.shown + m_selection)
+        if (isGrid(m_world.objects.value(name).kind))
+            axes = name;
+    const Edit edit = editor().addGraph(axes, m_time);
+    if (apply(edit))
+        select(edit.name);
 }
 
 void Backend::addObject(const QString &kind, QPointF at) {
@@ -358,44 +634,79 @@ void Backend::addWait() {
         apply(editor().addWait(m_time));
 }
 
-void Backend::place(const QString &name, QPointF to, bool follows) {
-    if (!editable() || name.isEmpty())
-        return;
-    if (!follows)
-        settle(name);
-    apply(editor().place(name, to, m_time, m_animating), follows);
-}
-
 void Backend::nudge(double x, double y) {
-    if (m_world.objects.contains(m_selected))
-        place(m_selected, m_world.objects.value(m_selected).center() + QPointF(x, y), false);
+    beginDrag();
+    dragBy({x, y}, 0);
+    endDrag();
 }
 
-void Backend::resize(double factor) {
-    if (m_selected.isEmpty() || !editable())
-        return;
-    settle(m_selected);
-    apply(editor().resize(m_selected, factor, m_time, m_animating));
+bool Backend::scale(double across, double up, bool follows) {
+    if (m_selection.isEmpty() || !editable())
+        return false;
+    settle(m_selection);
+    QList<Edit> edits;
+    for (const QString &name : carriers(m_selection, false))
+        edits << editor().resize(name, across, up, m_time, m_animating);
+    return !edits.isEmpty() && apply(editor().together(edits, m_time), follows);
 }
+
+void Backend::resize(double factor) { scale(factor, factor, false); }
 
 void Backend::turn(double degrees) {
-    if (m_selected.isEmpty() || !editable())
+    if (m_selection.isEmpty() || !editable())
         return;
-    settle(m_selected);
-    apply(editor().turn(m_selected, degrees, m_time, m_animating));
+    settle(m_selection);
+    QList<Edit> edits;
+    for (const QString &name : carriers(m_selection, false))
+        edits << editor().turn(name, degrees, m_time, m_animating);
+    if (!edits.isEmpty())
+        apply(editor().together(edits, m_time));
 }
 
 void Backend::paint(const QString &color) {
-    if (m_selected.isEmpty() || !editable())
+    if (m_selection.isEmpty() || !editable())
         return;
-    settle(m_selected);
-    apply(editor().paint(m_selected, color, m_time, m_animating));
+    settle(m_selection);
+    QList<Edit> edits;
+    for (const QString &name : std::as_const(m_selection))
+        edits << editor().paint(name, color, m_time, m_animating);
+    apply(editor().together(edits, m_time));
+}
+
+// Whether the scene still reads as well with this change in it.
+bool Backend::takesFunction(const Edit &edit) const {
+    const Scene after = Scene::read(edit.applied(m_source), m_scene.name);
+    return after.problem.message.isEmpty() && after.steps.size() == m_scene.steps.size() && after.understoodSteps() >= m_scene.understoodSteps();
 }
 
 bool Backend::setProperty(const QString &key, const QString &value) {
-    if (m_selected.isEmpty() || !editable())
+    if (m_selection.size() != 1 || !editable())
         return false;
+    const QString name = selected();
     QString code;
+    if (key == "function") {
+        // As it is written on paper, too: x^2, sin(x), pi.
+        static const QRegularExpression bare("(?<![\\w.])(sin|cos|tan|arcsin|arccos|arctan|sinh|cosh|tanh|exp|log2|log10|log|sqrt|floor|ceil|pi)\\b");
+        const Py::Node *old = constructorArgument(*chainRoot(m_scene.definition(name)->node), "function");
+        code = "lambda " + (old && old->kind == Py::Node::Lambda ? old->text : QString("x")) + ": "
+            + QString(value).replace('^', "**").replace(bare, "np.\\1").trimmed();
+        const Edit edit = editor().setArgument(name, key, code);
+        if (Py::expression(code, 0, int(code.size())).kind != Py::Node::Lambda || !takesFunction(edit)) {
+            emit said(tr("%1 isn't a function of x the canvas can draw").arg(value));
+            return false;
+        }
+        return apply(edit);
+    }
+    if (key == "x_range" || key == "y_range") {
+        code = '[' + value.trimmed() + ']';
+        const Py::Node list = Py::expression(code, 0, int(code.size()));
+        const Edit edit = editor().setArgument(name, key, code);
+        if (list.kind != Py::Node::List || list.children.size() < 2 || list.children.size() > 3 || !takesFunction(edit)) {
+            emit said(tr("A range is from, to and step, such as -5, 5, 1"));
+            return false;
+        }
+        return apply(edit);
+    }
     if (key == "text" || key == "math_expression") {
         if (value.trimmed().isEmpty()) {
             emit said(tr("It can't be empty. Press Delete on the canvas to remove it."));
@@ -419,7 +730,7 @@ bool Backend::setProperty(const QString &key, const QString &value) {
             number = std::clamp(std::round(number), 5.0, 100.0);
         code = Editor::number(number);
     }
-    return apply(editor().setArgument(m_selected, key, code));
+    return apply(editor().setArgument(name, key, code));
 }
 
 void Backend::bringIn(const QString &name) {
@@ -434,8 +745,13 @@ void Backend::removeSelected() {
         const int step = m_selectedStep;
         m_selectedStep = -1;
         apply(editor().removeStep(step));
-    } else if (!m_selected.isEmpty()) {
-        apply(editor().removeObject(m_selected));
+    } else if (!m_selection.isEmpty()) {
+        // A graph can't be without its axes.
+        QStringList names = m_selection;
+        for (const QString &name : std::as_const(m_selection))
+            names << graphsOn(name);
+        names.removeDuplicates();
+        apply(editor().removeObjects(names));
     }
 }
 
@@ -509,7 +825,7 @@ void Backend::exportDialog(const QString &format, const QString &quality) {
 
 void Backend::setText(const QString &text) {
     m_wantedScene.clear();
-    m_selected.clear();
+    m_selection.clear();
     m_selectedStep = -1;
     m_time = 0;
     m_document->setPlainText(text);

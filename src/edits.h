@@ -17,6 +17,8 @@ struct Edit {
     double time = -1;
     // The object it made.
     QString name;
+    // The animation it would add as a step of its own, for together().
+    QString animation;
 
     QString applied(const QString &source) const;
 };
@@ -31,17 +33,28 @@ public:
     Edit addObject(const QString &kind, QPointF at, double time) const;
     Edit addWait(double time) const;
 
+    // Under axes, which it makes when `axes` names none.
+    Edit addGraph(const QString &axes, double time) const;
+
     // These change what the object is from its last change up to `time`; with
     // `animated` they add, or extend, an animation that ends there.
     Edit place(const QString &name, QPointF to, double time, bool animated) const;
-    Edit resize(const QString &name, double factor, double time, bool animated) const;
+    // Across and up; where a shape has one size, or turned, the larger counts.
+    Edit resize(const QString &name, double across, double up, double time, bool animated) const;
     Edit turn(const QString &name, double degrees, double time, bool animated) const;
     Edit paint(const QString &name, const QString &color, double time, bool animated) const;
+
+    // The changes of several objects as one: their animations play together.
+    Edit together(const QList<Edit> &edits, double time) const;
+
+    // Both ends of a line, where they are what places it.
+    std::optional<QPair<QPointF, QPointF>> lineEnds(const QString &name, double time) const;
+    Edit setLineEnd(const QString &name, bool end, QPointF to) const;
 
     // A constructor's argument, as Python source.
     Edit setArgument(const QString &name, const QString &key, const QString &value) const;
     Edit bringIn(const QString &name, double time) const;
-    Edit removeObject(const QString &name) const;
+    Edit removeObjects(const QStringList &names) const;
 
     Edit setDuration(int step, double seconds) const;
     Edit setAnimation(int step, int animation, const QString &kind) const;
@@ -60,7 +73,7 @@ private:
     int insertionStep(const QString &name, double time) const;
     Edit insertAfter(int step, const QStringList &lines) const;
     Edit animated(const QString &name, const QString &method, const QString &value, double time) const;
-    Edit refuse(const QString &why) const;
+    static Edit refuse(const QString &why);
     // The edit, unless it leaves something using what isn't there yet.
     Edit checked(const Edit &edit, const QString &why) const;
     int lineStart(int position) const;

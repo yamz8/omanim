@@ -265,7 +265,22 @@ private:
                     return string(start, prefix == "r");
                 return fail(start);
             }
-            static const QStringList reserved{"lambda", "not", "if", "else", "for", "in", "and", "or", "is", "await", "yield"};
+            if (word == "lambda") {
+                // Of one parameter, as a graph's is.
+                skipSpace();
+                const int from = i;
+                while (i < m_end && isNamePart(s[i]))
+                    ++i;
+                node.text = s.mid(from, i - from);
+                if (node.text.isEmpty() || peek() != ':')
+                    return fail(start);
+                ++i;
+                node.children = {sum()};
+                node.kind = Node::Lambda;
+                node.end = node.children[0].end;
+                return node;
+            }
+            static const QStringList reserved{"not", "if", "else", "for", "in", "and", "or", "is", "await", "yield"};
             if (reserved.contains(word))
                 return fail(start);
             node.kind = Node::Name;

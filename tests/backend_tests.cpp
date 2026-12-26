@@ -147,6 +147,93 @@ private slots:
         QCOMPARE(app.backend.world().objects.value("circle").bounds().width(), 5.0);
     }
 
+    void takesFunctionsAsPeopleWriteThem() {
+        App app;
+        app.backend.addGraph();
+        QCOMPARE(app.backend.selected(), QString("graph"));
+        QVERIFY(app.backend.setProperty("function", "x^2/4 - cos(x)*pi"));
+        QVERIFY(app.backend.source().contains("axes.plot(lambda x: x**2/4 - np.cos(x)*np.pi, color=BLUE)"));
+        const QString before = app.backend.source();
+        for (const char *bad : {"", "x +", "__import__('os')", "y", "x, color=RED", "x)"})
+            QVERIFY2(!app.backend.setProperty("function", bad), bad);
+        app.backend.select("axes");
+        QVERIFY(app.backend.setProperty("x_range", "0, 4, 0.5"));
+        for (const char *bad : {"4, 0", "1", "0, 1, 0", "a, b", "0, 5], y_range=[1, 2"})
+            QVERIFY2(!app.backend.setProperty("x_range", bad), bad);
+        QVERIFY(app.backend.source().contains("x_range=[0, 4, 0.5]"));
+        QVERIFY(app.backend.source() != before);
+    }
+
+    void movesAGraphByItsAxes() {
+        App app;
+        app.backend.addGraph();
+        const QPointF axes = app.backend.world().objects.value("axes").center(), graph = app.backend.world().objects.value("graph").center();
+        app.backend.nudge(1, 0.5);
+        const QPointF by = app.backend.world().objects.value("axes").center() - axes;
+        QVERIFY(qAbs(by.x() - 1) < 0.01 && qAbs(by.y() - 0.5) < 0.01);
+        const QPointF moved = app.backend.world().objects.value("graph").center() - graph;
+        QVERIFY(qAbs(moved.x() - 1) < 0.01 && qAbs(moved.y() - 0.5) < 0.01);
+        // Animated, axes take their graph with them, in one play.
+        app.backend.select("axes");
+        app.backend.setAnimating(true);
+        app.backend.nudge(-1, 0);
+        QCOMPARE(app.backend.source().count(".animate"), 2);
+        QCOMPARE(app.backend.source().count("self.play"), 3);
+        app.backend.resize(2);
+        QCOMPARE(app.said.size(), 1);
+        // Without its axes there is no graph.
+        app.backend.removeSelected();
+        QVERIFY(!app.backend.source().contains("plot"));
+        QVERIFY(app.backend.problem().isEmpty());
+    }
+
+    void snapsAndAligns() {
+        App app;
+        app.backend.addObject("Circle", {-3, 1});
+        app.backend.addObject("Square", {2, -1});
+        // Near the circle's height, it takes it; out of reach it doesn't.
+        app.backend.beginDrag();
+        app.backend.dragBy({0.5, 1.95}, 0.1);
+        QCOMPARE(app.backend.guides().size(), 1);
+        QCOMPARE(app.backend.world().objects.value("square").center(), QPointF(2.5, 1));
+        app.backend.dragBy({0.5, 1.8}, 0.1);
+        QCOMPARE(app.backend.guides().size(), 0);
+        app.backend.dragBy({0.5, 1.95}, 0);
+        QCOMPARE(app.backend.world().objects.value("square").center(), QPointF(2.5, 0.95));
+        app.backend.endDrag();
+        app.backend.undo();
+        QCOMPARE(app.backend.world().objects.value("square").center(), QPointF(2, -1));
+
+        app.backend.addObject("Dot", {4, 3});
+        app.backend.selectAll();
+        QCOMPARE(app.backend.selection().size(), 3);
+        app.backend.align("middle");
+        const World &world = app.backend.world();
+        QVERIFY(qAbs(world.objects.value("circle").center().y() - world.objects.value("dot").center().y()) < 0.011);
+        app.backend.spread(true);
+        const QRectF a = world.objects.value("circle").bounds(), b = world.objects.value("square").bounds(), c = world.objects.value("dot").bounds();
+        QVERIFY(qAbs((b.left() - a.right()) - (c.left() - b.right())) < 0.03);
+        app.backend.selectIn({-6, -4}, {-2.9, 4});
+        QCOMPARE(app.backend.selection(), QStringList{"circle"});
+        app.backend.selectAll();
+        app.backend.removeSelected();
+        QVERIFY(app.backend.world().objects.isEmpty());
+    }
+
+    void movesOneEndOfALine() {
+        App app;
+        app.backend.addObject("Line", {0, 0});
+        app.backend.beginDrag();
+        app.backend.dragLineEnd(true, {2, 2}, 0.1);
+        app.backend.dragLineEnd(true, {3, 0.05}, 0.1);
+        app.backend.endDrag();
+        QVERIFY(app.backend.source().contains("start=[-1, 0, 0], end=[3, 0, 0]"));
+        app.backend.undo();
+        QVERIFY(app.backend.source().contains("end=[1, 0, 0]"));
+        app.backend.turn(15);
+        QVERIFY(!app.backend.properties().contains("ends"));
+    }
+
     void playsToTheEnd() {
         App app;
         app.backend.togglePlaying();

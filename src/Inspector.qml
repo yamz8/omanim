@@ -8,18 +8,20 @@ Item {
     id: inspector
     readonly property var what: backend.properties
     readonly property string type: what.type || ""
+    readonly property bool step: type === "play" || type === "wait" || type === "code"
     signal done()
     signal showLine(int line)
 
     readonly property var kinds: ({
         Circle: qsTr("Circle"), Dot: qsTr("Dot"), Ellipse: qsTr("Ellipse"), Square: qsTr("Square"),
         Rectangle: qsTr("Rectangle"), Triangle: qsTr("Triangle"), Star: qsTr("Star"), Line: qsTr("Line"),
-        Arrow: qsTr("Arrow"), Text: qsTr("Text"), MathTypst: qsTr("Equation")
+        Arrow: qsTr("Arrow"), Axes: qsTr("Axes"), NumberPlane: qsTr("Number plane"), plot: qsTr("Graph"), Text: qsTr("Text"), MathTypst: qsTr("Equation")
     })
     readonly property var names: ({
         radius: qsTr("Radius"), side_length: qsTr("Side"), width: qsTr("Width"), height: qsTr("Height"),
         n: qsTr("Points"), outer_radius: qsTr("Radius"), font_size: qsTr("Size"), fill_opacity: qsTr("Fill"),
-        stroke_width: qsTr("Outline")
+        stroke_width: qsTr("Outline"), x_range: qsTr("X range"), y_range: qsTr("Y range"), x_length: qsTr("Width"),
+        y_length: qsTr("Height"), function: qsTr("Function of x")
     })
     readonly property var effects: ["Create", "Write", "FadeIn", "GrowFromCenter", "SpinInFromNothing", "Indicate", "Rotate",
                                     "Uncreate", "Unwrite", "FadeOut", "ShrinkToCenter"]
@@ -85,7 +87,7 @@ Item {
                     required property var modelData
                     objectName: "field-" + modelData.key
                     Layout.fillWidth: true
-                    label: modelData.text ? "" : inspector.names[modelData.key]
+                    label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
                     value: modelData.value
                     wide: modelData.text
                     editable: modelData.plain
@@ -101,8 +103,38 @@ Item {
                 color: theme.colors.red
                 font.pixelSize: theme.textSize
             }
+            // Several objects.
+            Label {
+                visible: inspector.type === "several"
+                text: qsTr("%Ln objects", "", inspector.what.count || 0)
+                font.pixelSize: theme.textSize + 4
+                font.bold: true
+            }
             GridLayout {
-                visible: inspector.type === "object"
+                visible: inspector.type === "several"
+                Layout.fillWidth: true
+                columns: 3
+                rowSpacing: 6
+                columnSpacing: 6
+                Repeater {
+                    model: [["left", qsTr("Left", "align")], ["center", qsTr("Center", "align")], ["right", qsTr("Right", "align")],
+                            ["top", qsTr("Top", "align")], ["middle", qsTr("Middle", "align")], ["bottom", qsTr("Bottom", "align")]]
+                    delegate: ActionButton {
+                        required property var modelData
+                        objectName: "align-" + modelData[0]
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 1
+                        leftPadding: 4
+                        rightPadding: 4
+                        text: modelData[1]
+                        onClicked: backend.align(modelData[0])
+                    }
+                }
+            }
+            ActionButton { visible: inspector.type === "several"; enabled: (inspector.what.count || 0) > 2; Layout.fillWidth: true; text: qsTr("Space evenly across"); onClicked: backend.spread(true) }
+            ActionButton { visible: inspector.type === "several"; enabled: (inspector.what.count || 0) > 2; Layout.fillWidth: true; text: qsTr("Space evenly up"); onClicked: backend.spread(false) }
+            GridLayout {
+                visible: inspector.type === "object" || inspector.type === "several"
                 Layout.topMargin: 6
                 columns: 6
                 rowSpacing: 8
@@ -133,13 +165,13 @@ Item {
 
             // A step.
             Label {
-                visible: inspector.type !== "" && inspector.type !== "object"
+                visible: inspector.step
                 text: inspector.type === "wait" ? qsTr("Pause") : inspector.type === "code" ? qsTr("Code") : qsTr("Animation")
                 font.pixelSize: theme.textSize + 4
                 font.bold: true
             }
             Label {
-                visible: inspector.type !== "" && inspector.type !== "object" && !inspector.what.understood
+                visible: inspector.step && !inspector.what.understood
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
                 color: theme.secondary
@@ -206,7 +238,7 @@ Item {
                 onClicked: backend.joinPrevious()
             }
             ActionButton {
-                visible: inspector.type !== ""
+                visible: inspector.type !== "" && inspector.type !== "several"
                 Layout.fillWidth: true
                 text: qsTr("Show in code")
                 onClicked: inspector.showLine(inspector.what.line)

@@ -6,6 +6,7 @@
 #include <QQuickTextDocument>
 #include <QTextDocument>
 #include <QTimer>
+#include <QHash>
 #include <QVariantList>
 
 #include "edits.h"
@@ -36,7 +37,11 @@ class Backend : public QObject {
     Q_PROPERTY(double time READ time WRITE setTime NOTIFY stageChanged)
     Q_PROPERTY(bool playing READ playing NOTIFY playingChanged)
     Q_PROPERTY(bool animating READ animating WRITE setAnimating NOTIFY animatingChanged)
+    // The object picked last, and all that are picked.
     Q_PROPERTY(QString selected READ selected WRITE select NOTIFY selectionChanged)
+    Q_PROPERTY(QStringList selection READ selection NOTIFY selectionChanged)
+    // Lines the thing being dragged has snapped to, as {across, at}.
+    Q_PROPERTY(QVariantList guides READ guides NOTIFY guidesChanged)
     Q_PROPERTY(int selectedStep READ selectedStep WRITE selectStep NOTIFY selectionChanged)
     Q_PROPERTY(QVariantMap properties READ properties NOTIFY selectionChanged)
     Q_PROPERTY(bool canUndo READ canUndo NOTIFY undoChanged)
@@ -64,7 +69,9 @@ public:
     bool playing() const { return m_playing; }
     bool animating() const { return m_animating; }
     void setAnimating(bool animating);
-    QString selected() const { return m_selected; }
+    QString selected() const { return m_selection.isEmpty() ? QString() : m_selection.last(); }
+    QStringList selection() const { return m_selection; }
+    QVariantList guides() const { return m_guides; }
     void select(const QString &name);
     int selectedStep() const { return m_selectedStep; }
     void selectStep(int step);
@@ -93,9 +100,25 @@ public:
 
     Q_INVOKABLE void addObject(const QString &kind, QPointF at);
     Q_INVOKABLE void addWait();
-    // `follows` joins it to the change before, so a drag is one undo.
-    Q_INVOKABLE void place(const QString &name, QPointF to, bool follows);
+    // On the axes picked, or the last ones on screen, or new ones.
+    Q_INVOKABLE void addGraph();
+    Q_INVOKABLE void toggle(const QString &name);
+    Q_INVOKABLE void selectAll();
+    // Everything this box in the frame touches.
+    Q_INVOKABLE void selectIn(QPointF from, QPointF to);
+
+    // A drag of all that is picked is one change to undo. Within `reach` of
+    // something to line up with, it snaps; 0 leaves it free.
+    Q_INVOKABLE void beginDrag();
+    Q_INVOKABLE void dragBy(QPointF delta, double reach);
+    Q_INVOKABLE void dragCorner(double across, double up);
+    Q_INVOKABLE void dragLineEnd(bool end, QPointF to, double reach);
+    Q_INVOKABLE void endDrag();
     Q_INVOKABLE void nudge(double x, double y);
+    // left, center, right, top, middle or bottom.
+    Q_INVOKABLE void align(const QString &where);
+    // Equal gaps between the picked, across or up.
+    Q_INVOKABLE void spread(bool across);
     Q_INVOKABLE void resize(double factor);
     Q_INVOKABLE void turn(double degrees);
     Q_INVOKABLE void paint(const QString &color);
@@ -128,6 +151,7 @@ signals:
     void selectionChanged();
     void playingChanged();
     void animatingChanged();
+    void guidesChanged();
     void undoChanged();
     // A word to the user that goes away by itself.
     void said(const QString &message);
@@ -145,8 +169,16 @@ private:
     bool write(const QString &path);
     void watch();
     void diskChanged();
-    // Lands the playhead on a whole step before the object is changed.
-    void settle(const QString &name);
+    // Lands the playhead on a whole step before the objects are changed.
+    void settle(const QStringList &names);
+    // What to move, size or turn for these: a graph's axes for a graph, and
+    // when it is animated, axes with the graphs on them.
+    QStringList carriers(const QStringList &names, bool moving);
+    QStringList graphsOn(const QString &axes) const;
+    bool scale(double across, double up, bool follows);
+    void moveTo(const QList<QPair<QString, QPointF>> &places, bool follows);
+    bool takesFunction(const Edit &edit) const;
+    void setGuides(const QVariantList &guides);
     Editor editor() const { return Editor(m_source, m_scene); }
     void renderTo(const QString &output, const QString &format, const QString &quality);
 
@@ -173,7 +205,12 @@ private:
     double m_time = 0;
     bool m_playing = false;
     bool m_animating = false;
-    QString m_selected;
+    QStringList m_selection;
+    QVariantList m_guides;
+    // Where everything was when the drag began.
+    QHash<QString, QRectF> m_dragged;
+    QHash<QString, QRectF> m_still;
+    bool m_dragging = false;
     int m_selectedStep = -1;
 
     enum class Saving { Nothing, Scene, Film };

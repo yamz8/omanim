@@ -38,12 +38,21 @@ ApplicationWindow {
         { key: "6", kind: "Line", sign: "╱", name: qsTr("Line") },
         { key: "7", kind: "Arrow", sign: "→", name: qsTr("Arrow") },
         { key: "8", kind: "Dot", sign: "•", name: qsTr("Dot") },
+        { key: "9", kind: "Axes", sign: "┼", name: qsTr("Axes") },
+        { key: "0", kind: "NumberPlane", sign: "▦", name: qsTr("Number plane") },
+        { key: "G", kind: "plot", sign: "∿", name: qsTr("Graph") },
         { key: "T", kind: "Text", sign: "T", name: qsTr("Text") },
         { key: "M", kind: "MathTypst", sign: "∑", name: qsTr("Equation") }
     ]
 
     function add(kind) {
         closeFilm()
+        if (kind === "plot") {
+            backend.addGraph()
+            if (!showCode)
+                Qt.callLater(inspector.editText)
+            return
+        }
         // Under the mouse when it is over the canvas, else in the middle.
         const inside = pointer.hovered
         const at = inside ? stage.toScene(pointer.point.position) : Qt.point(0, 0)
@@ -148,6 +157,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+Shift+E"; enabled: !win.asking; onActivated: win.wantsExport() }
     Shortcut { sequence: "Tab"; enabled: win.keys; onActivated: backend.selectNext(1) }
     Shortcut { sequence: "Shift+Tab"; enabled: win.keys; onActivated: backend.selectNext(-1) }
+    Shortcut { sequence: "Ctrl+A"; enabled: win.keys; onActivated: backend.selectAll() }
     Shortcut { sequence: "Return"; enabled: win.keys && !win.showCode; onActivated: inspector.editText() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: backend.removeSelected() }
     Shortcut { sequences: ["+", "="]; enabled: win.keys; onActivated: backend.resize(1.1) }
@@ -257,7 +267,7 @@ ApplicationWindow {
                                 required property var modelData
                                 objectName: "tool-" + modelData.kind
                                 width: 40
-                                implicitHeight: Math.min(36, (stageBox.height - 40) / 10)
+                                implicitHeight: Math.min(36, (stageBox.height - 4 - 4 * win.tools.length) / win.tools.length)
                                 height: implicitHeight
                                 leftPadding: 0
                                 rightPadding: 0
@@ -287,42 +297,131 @@ ApplicationWindow {
                             anchors.fill: parent
                             enabled: !win.showFilm
                             property string held: ""
-                            property point grabbed
                             property point pressedAt
+                            property point now
                             property bool moved: false
+                            readonly property bool banding: pressed && moved && held === ""
                             onPressed: mouse => {
                                 stage.forceActiveFocus()
-                                held = stage.objectAt(Qt.point(mouse.x, mouse.y))
-                                backend.selected = held
                                 moved = false
-                                pressedAt = Qt.point(mouse.x, mouse.y)
-                                const at = stage.toScene(pressedAt)
+                                pressedAt = now = Qt.point(mouse.x, mouse.y)
+                                held = stage.objectAt(pressedAt)
+                                if (mouse.modifiers & Qt.ShiftModifier)
+                                    backend.toggle(held)
+                                // One of several keeps them all, to drag together.
+                                else if (held === "" || !backend.selection.includes(held))
+                                    backend.selected = held
                                 if (held !== "")
-                                    grabbed = Qt.point(backend.properties.x - at.x, backend.properties.y - at.y)
+                                    backend.beginDrag()
                             }
                             onPositionChanged: mouse => {
                                 // A click that trembles isn't a drag.
-                                if (held === "" || !moved && Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) < 4)
+                                if (!moved && Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) < 4)
                                     return
-                                const at = stage.toScene(Qt.point(mouse.x, mouse.y))
-                                backend.place(held, Qt.point(at.x + grabbed.x, at.y + grabbed.y), moved)
                                 moved = true
+                                now = Qt.point(mouse.x, mouse.y)
+                                const from = stage.toScene(pressedAt), to = stage.toScene(now)
+                                if (held === "")
+                                    backend.selectIn(from, to)
+                                else
+                                    backend.dragBy(Qt.point(to.x - from.x, to.y - from.y), stage.reach(mouse.modifiers))
                             }
-                            onDoubleClicked: if (held !== "") inspector.editText()
+                            onReleased: mouse => {
+                                backend.endDrag()
+                                // A plain click on one of several picks it alone.
+                                if (!moved && held !== "" && !(mouse.modifiers & Qt.ShiftModifier))
+                                    backend.selected = held
+                                held = ""
+                            }
+                            onCanceled: { backend.endDrag(); held = "" }
+                            onDoubleClicked: if (backend.selected !== "") inspector.editText()
+                            id: hand
+                        }
+
+                        // How near is near enough to snap, in the frame's
+                        // units. Ctrl leaves the drag free.
+                        function reach(modifiers) { return modifiers & Qt.ControlModifier ? 0 : 8 * 8 / Math.max(1, stage.frame.height) }
+
+                        Repeater {
+                            model: backend.guides
+                            delegate: Rectangle {
+                                required property var modelData
+                                readonly property point at: stage.toItem(modelData.across ? Qt.point(modelData.at, 0) : Qt.point(0, modelData.at))
+                                x: modelData.across ? at.x : stage.frame.x
+                                y: modelData.across ? stage.frame.y : at.y
+                                width: modelData.across ? 1 : stage.frame.width
+                                height: modelData.across ? stage.frame.height : 1
+                                color: theme.accent
+                            }
                         }
                         Rectangle {
-                            objectName: "selection"
-                            readonly property rect box: stage.selection
-                            visible: !win.showFilm && !backend.playing && (box.width > 0 || box.height > 0)
-                            LayoutMirroring.enabled: false
-                            x: box.x - 6
-                            y: box.y - 6
-                            width: box.width + 12
-                            height: box.height + 12
-                            color: "transparent"
-                            border.width: 2
+                            visible: hand.banding
+                            x: Math.min(hand.pressedAt.x, hand.now.x)
+                            y: Math.min(hand.pressedAt.y, hand.now.y)
+                            width: Math.abs(hand.pressedAt.x - hand.now.x)
+                            height: Math.abs(hand.pressedAt.y - hand.now.y)
+                            color: Qt.alpha(theme.accent, 0.12)
                             border.color: theme.accent
-                            radius: Math.min(4, theme.radius)
+                        }
+
+                        Item {
+                            id: marks
+                            objectName: "marks"
+                            anchors.fill: parent
+                            visible: !win.showFilm && !backend.playing
+                            readonly property var boxes: stage.boxes
+                            readonly property var one: boxes.length === 1 && backend.selection.length === 1 ? backend.properties : ({})
+                            readonly property var ends: one.ends || []
+
+                            Repeater {
+                                model: marks.boxes
+                                delegate: Rectangle {
+                                    required property var modelData
+                                    visible: marks.ends.length === 0
+                                    x: modelData.x - 6
+                                    y: modelData.y - 6
+                                    width: modelData.width + 12
+                                    height: modelData.height + 12
+                                    color: "transparent"
+                                    border.width: 2
+                                    border.color: theme.accent
+                                    radius: Math.min(4, theme.radius)
+                                }
+                            }
+                            // The corners size it about its middle. They stay
+                            // while the box under them is made anew.
+                            Repeater {
+                                model: [[-1, -1], [1, -1], [-1, 1], [1, 1]]
+                                delegate: Handle {
+                                    required property var modelData
+                                    readonly property rect box: marks.boxes.length === 1 ? marks.boxes[0] : Qt.rect(0, 0, 0, 0)
+                                    objectName: "corner" + modelData[0] + modelData[1]
+                                    visible: marks.one.kind !== undefined && marks.ends.length === 0 && marks.one.kind !== "Line" && marks.one.kind !== "Arrow"
+                                    at: Qt.point(box.x + box.width / 2 + modelData[0] * (box.width / 2 + 6), box.y + box.height / 2 + modelData[1] * (box.height / 2 + 6))
+                                    shape: modelData[0] === modelData[1] ? Qt.SizeFDiagCursor : Qt.SizeBDiagCursor
+                                    onMoved: (point, modifiers) => {
+                                        const bound = (size, half) => Math.max(0.2, Math.min(5, Math.max(4, size - 6) / Math.max(1, half)))
+                                        const across = bound(Math.abs(point.x - box.x - box.width / 2), box.width / 2)
+                                        const up = bound(Math.abs(point.y - box.y - box.height / 2), box.height / 2)
+                                        if (marks.one.free && !(modifiers & Qt.ShiftModifier))
+                                            backend.dragCorner(across, up)
+                                        else
+                                            backend.dragCorner(Math.max(across, up), Math.max(across, up))
+                                    }
+                                }
+                            }
+                            Repeater {
+                                model: 2
+                                delegate: Handle {
+                                    required property int index
+                                    objectName: "end" + index
+                                    visible: marks.ends.length === 2
+                                    at: visible ? stage.toItem(marks.ends[index]) : Qt.point(0, 0)
+                                    shape: Qt.CrossCursor
+                                    round: true
+                                    onMoved: (point, modifiers) => backend.dragLineEnd(index === 1, stage.toScene(point), stage.reach(modifiers))
+                                }
+                            }
                         }
                     }
                     Loader {
@@ -448,6 +547,33 @@ ApplicationWindow {
                     }
                 }
             }
+        }
+    }
+
+    // A small grip on the canvas.
+    component Handle: Rectangle {
+        id: handle
+        property point at
+        property int shape: Qt.ArrowCursor
+        property bool round: false
+        signal moved(point point, int modifiers)
+        x: at.x - width / 2
+        y: at.y - height / 2
+        width: 11
+        height: 11
+        radius: round ? width / 2 : Math.min(2, theme.radius)
+        color: theme.background
+        border.width: 2
+        border.color: theme.accent
+        MouseArea {
+            anchors.fill: parent
+            anchors.margins: -5
+            cursorShape: handle.shape
+            preventStealing: true
+            onPressed: { stage.forceActiveFocus(); backend.beginDrag() }
+            onPositionChanged: mouse => handle.moved(mapToItem(stage, mouse.x, mouse.y), mouse.modifiers)
+            onReleased: backend.endDrag()
+            onCanceled: backend.endDrag()
         }
     }
 
@@ -627,10 +753,10 @@ ApplicationWindow {
             rowSpacing: 7
             Repeater {
                 model: [
-                    "1 – 8", qsTr("Add a shape"), "Space", qsTr("Play or pause"),
+                    "1 – 9, 0", qsTr("Add a shape or axes"), "Space", qsTr("Play or pause"),
                     "T", qsTr("Add text"), "PgUp PgDn", qsTr("Step before or after"),
-                    "M", qsTr("Add an equation"), "Home End", qsTr("Start or end"),
-                    "Tab", qsTr("Select the next object"), "W", qsTr("Add a pause"),
+                    "M, G", qsTr("Add an equation or a graph"), "Home End", qsTr("Start or end"),
+                    "Tab, Ctrl+A", qsTr("Select the next object, or all"), "W", qsTr("Add a pause"),
                     "← → ↑ ↓", qsTr("Move the object"), "[ ]", qsTr("Move the step"),
                     "+ −", qsTr("Resize"), "J", qsTr("Play with the one before"),
                     ", .", qsTr("Turn"), "R", qsTr("Preview with Manim"),

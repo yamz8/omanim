@@ -4,7 +4,7 @@ import QtQuick.Layouts
 
 // A caption and a value to type. It asks `commit` to take what was typed,
 // and shows the old value again when that says no.
-RowLayout {
+GridLayout {
     id: field
     property string label: ""
     property string value: ""
@@ -15,11 +15,13 @@ RowLayout {
 
     function edit() { input.forceActiveFocus(); input.selectAll() }
 
-    spacing: 12
+    columns: wide ? 1 : 2
+    columnSpacing: 12
+    rowSpacing: 4
 
     Label {
         visible: field.label !== ""
-        Layout.fillWidth: !field.wide
+        Layout.fillWidth: true
         text: field.label
         color: theme.secondary
         font.pixelSize: theme.textSize + 1

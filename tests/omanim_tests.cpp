@@ -476,6 +476,39 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, {}, (edge + QPointF(scale, 0)).toPoint());
         QVERIFY2(backend.duration() > long_ + 0.7, qPrintable(QString::number(backend.duration())));
 
+        // A corner sizes the circle, as one change to undo.
+        backend.setTime(1);
+        backend.setAnimating(false);
+        backend.select("circle");
+        const QString sized = backend.source();
+        QQuickItem *corner = nullptr;
+        for (QQuickItem *each : item(window->contentItem(), "marks")->childItems())
+            if (each->objectName() == "corner11")
+                corner = each;
+        QVERIFY(corner && corner->isVisible());
+        const QPoint grab = corner->mapToScene({5, 5}).toPoint();
+        const double wide = backend.world().objects.value("circle").bounds().width();
+        QTest::mousePress(window, Qt::LeftButton, {}, grab);
+        for (int i = 1; i <= 5; ++i)
+            QTest::mouseMove(window, grab + QPoint(6 * i, 6 * i));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, grab + QPoint(30, 30));
+        const double wider = backend.world().objects.value("circle").bounds().width();
+        QVERIFY2(qAbs(wider - wide - 60 / (stage->frame().height() / 8)) < 0.06, qPrintable(QString::number(wider)));
+        backend.undo();
+        QCOMPARE(backend.source(), sized);
+
+        // A band round everything picks it all, and Shift takes one out.
+        QTest::mousePress(window, Qt::LeftButton, {}, at(-6.9, -3.9));
+        QTest::mouseMove(window, at(0, 0));
+        QTest::mouseMove(window, at(6.9, 3.9));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, at(6.9, 3.9));
+        QCOMPARE(backend.selection(), backend.world().shown);
+        const qsizetype all = backend.selection().size();
+        QVERIFY(all > 0);
+        const QPointF middle = backend.world().objects.value("circle").center();
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, at(middle.x(), middle.y()));
+        QCOMPARE(backend.selection().size(), all - 1);
+
         // Without Manim, R says how to get it.
         QTest::keyClick(window, 'r');
         auto *setup = window->findChild<QObject *>("setup");

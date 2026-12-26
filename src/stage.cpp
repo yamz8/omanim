@@ -60,11 +60,16 @@ QRectF Stage::frame() const {
     return QRectF(QPointF((width() - size.width()) / 2, (height() - size.height()) / 2), size);
 }
 
-QRectF Stage::selection() const {
-    if (!m_backend || !m_backend->world().shown.contains(m_backend->selected()))
-        return {};
-    return toPixels(frame()).mapRect(m_backend->world().objects.value(m_backend->selected()).bounds());
+QVariantList Stage::boxes() const {
+    QVariantList boxes;
+    if (m_backend)
+        for (const QString &name : m_backend->selection())
+            if (m_backend->world().shown.contains(name))
+                boxes << toPixels(frame()).mapRect(m_backend->world().objects.value(name).bounds());
+    return boxes;
 }
+
+QPointF Stage::toItem(QPointF point) const { return toPixels(frame()).map(point); }
 
 QPointF Stage::toScene(QPointF point) const { return toPixels(frame()).inverted().map(point); }
 
@@ -84,8 +89,10 @@ QString Stage::objectAt(QPointF point) const {
         if (words)
             return *name;
         for (const Part &part : object.parts) {
-            // An outline is as easy to grab by its inside.
-            if (object.kind != "Line" && object.kind != "Arrow" && part.path.contains(at))
+            // An outline is as easy to grab by its inside, but what is open
+            // or a grid has none.
+            const bool open = object.kind == "Line" || object.kind == "Arrow" || object.kind == "plot" || isGrid(object.kind);
+            if (!open && part.path.contains(at))
                 return *name;
             QPainterPathStroker stroker;
             stroker.setWidth(2 * reach);

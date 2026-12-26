@@ -61,7 +61,7 @@ QString Editor::number(double value) {
     return QString::number(rounded == 0 ? 0 : rounded, 'f', 2).remove(QRegularExpression("\\.?0+$"));
 }
 
-Edit Editor::refuse(const QString &why) const {
+Edit Editor::refuse(const QString &why) {
     Edit edit;
     edit.error = why;
     return edit;
@@ -157,6 +157,7 @@ Edit Editor::addObject(const QString &kind, QPointF at, double time) const {
         name = base + QString::number(i);
 
     static const QHash<QString, QString> made{
+        {"Axes", "x_range=[-5, 5, 1], y_range=[-3, 3, 1], x_length=10, y_length=6"},
         {"Circle", "radius=1, color=BLUE, fill_opacity=0.5"},
         {"Square", "side_length=2, color=GREEN, fill_opacity=0.5"},
         {"Rectangle", "width=3, height=1.5, color=TEAL, fill_opacity=0.5"},
@@ -169,10 +170,36 @@ Edit Editor::addObject(const QString &kind, QPointF at, double time) const {
     QString line = name + " = " + kind + '(';
     if (kind == "Line" || kind == "Arrow")
         line += "start=" + pointText(at - QPointF(1, 0)) + ", end=" + pointText(at + QPointF(1, 0)) + ", color=WHITE)";
+    else if (isGrid(kind))
+        // Those fill the frame wherever the mouse is.
+        line += made.value(kind) + ')';
     else
         line += made.value(kind) + ").move_to(" + pointText(at) + ')';
     const QString how = kind == "Text" || kind == "MathTypst" ? "Write" : kind == "Dot" ? "FadeIn" : "Create";
     Edit edit = insertAfter(insertionStep({}, time), {line, "self.play(" + how + '(' + name + "))"});
+    edit.name = name;
+    return edit;
+}
+
+Edit Editor::addGraph(const QString &axes, double time) const {
+    QString name = "graph";
+    for (int i = 2; mentions(0, int(s.size()), name); ++i)
+        name = "graph" + QString::number(i);
+    const auto lines = [&](const QString &on) {
+        return QStringList{name + " = " + on + ".plot(lambda x: np.sin(x), color=BLUE)", "self.play(Create(" + name + "))"};
+    };
+    Edit edit;
+    if (axes.isEmpty()) {
+        Edit made = addObject("Axes", {}, time);
+        if (!made.error.isEmpty())
+            return made;
+        made.pieces[0].text.insert(made.pieces[0].text.endsWith('\n') ? made.pieces[0].text.size() - 1 : made.pieces[0].text.size(),
+                                   '\n' + m_scene.indent + lines(made.name).join('\n' + m_scene.indent));
+        edit = made;
+        edit.time += 1;
+    } else {
+        edit = insertAfter(insertionStep(axes, time), lines(axes));
+    }
     edit.name = name;
     return edit;
 }
@@ -199,8 +226,70 @@ Edit Editor::animated(const QString &name, const QString &method, const QString 
         }
         return edit;
     }
-    return insertAfter(insertionStep(name, time), {"self.play(" + name + ".animate." + method + '(' + value + "))"});
+    const QString animation = name + ".animate." + method + '(' + value + ')';
+    Edit edit = insertAfter(insertionStep(name, time), {"self.play(" + animation + ')'});
+    edit.animation = animation;
+    return edit;
 }
+
+Edit Editor::together(const QList<Edit> &edits, double time) const {
+    if (edits.size() == 1)
+        return edits[0];
+    Edit all;
+    QStringList fresh;
+    for (const Edit &edit : edits) {
+        if (!edit.error.isEmpty())
+            return edit;
+        if (edit.animation.isEmpty())
+            all.pieces << edit.pieces;
+        else
+            fresh << edit.animation;
+    }
+    if (fresh.isEmpty())
+        return all;
+    // Some already move in the step that ends here: the others join it.
+    if (!all.pieces.isEmpty())
+        for (const Step &step : m_scene.steps)
+            if (step.kind == Step::Play && std::abs(step.finish() - time) <= instant && !step.node.positional().isEmpty()) {
+                all.pieces << Edit::Piece{step.node.positional().last()->end, 0, ", " + fresh.join(", ")};
+                return all;
+            }
+    int after = -1;
+    for (const QString &animation : std::as_const(fresh))
+        after = std::max(after, insertionStep(animation.section('.', 0, 0), time));
+    Edit edit = insertAfter(after, {"self.play(" + fresh.join(", ") + ')'});
+    edit.pieces << all.pieces;
+    return edit;
+}
+
+std::optional<QPair<QPointF, QPointF>> Editor::lineEnds(const QString &name, double time) const {
+    const QList<Site> all = sites(name, time);
+    const Node *root = all.isEmpty() ? nullptr : chainRoot(*all[0].chain);
+    if (!root || (root->children[0].text != "Line" && root->children[0].text != "Arrow"))
+        return {};
+    static const QStringList harmless{"set_color", "set_stroke", "set_fill", "set_opacity", "animate"};
+    for (const Site &site : all)
+        for (const Node *call : chainCalls(*site.chain))
+            if (!harmless.contains(call->children[0].text))
+                return {};
+    QPointF ends[2];
+    for (int which = 0; which < 2; ++which) {
+        const Node *node = constructorArgument(*root, which ? "end" : "start");
+        if (!node || node->kind != Node::List || node->children.size() < 2)
+            return {};
+        for (int i = 0; i < 2; ++i) {
+            const Node &part = node->children[i];
+            const bool minus = part.kind == Node::Unary && part.text == "-";
+            const Node &plain = minus ? part.children[0] : part;
+            if (plain.kind != Node::Number)
+                return {};
+            (i ? ends[which].ry() : ends[which].rx()) = minus ? -plain.number : plain.number;
+        }
+    }
+    return QPair<QPointF, QPointF>(ends[0], ends[1]);
+}
+
+Edit Editor::setLineEnd(const QString &name, bool end, QPointF to) const { return setArgument(name, end ? "end" : "start", pointText(to)); }
 
 Edit Editor::place(const QString &name, QPointF to, double time, bool animate) const {
     if (animate)
@@ -220,32 +309,12 @@ Edit Editor::place(const QString &name, QPointF to, double time, bool animate) c
             }
     Edit edit;
     const Node *root = chainRoot(*all[0].chain);
-    const QString kind = root->children[0].text;
-    if (!last && (kind == "Line" || kind == "Arrow")) {
-        // A line is where its ends are.
-        const World world = m_scene.at(time);
-        const QPointF by = to - world.objects.value(name).center();
-        auto end = [&](const char *key) -> std::optional<QPointF> {
-            const Node *node = constructorArgument(*root, key);
-            if (!node || node->kind != Node::List || node->children.size() < 2)
-                return {};
-            QPointF at;
-            for (int i = 0; i < 2; ++i) {
-                const Node &part = node->children[i];
-                const bool minus = part.kind == Node::Unary && part.text == "-";
-                const Node &plain = minus ? part.children[0] : part;
-                if (plain.kind != Node::Number)
-                    return {};
-                (i ? at.ry() : at.rx()) = minus ? -plain.number : plain.number;
-            }
-            return at;
-        };
-        const auto start = end("start"), finish = end("end");
-        if (start && finish) {
-            const Node *a = constructorArgument(*root, "start"), *b = constructorArgument(*root, "end");
-            edit.pieces = {{a->start, a->end - a->start, pointText(*start + by)}, {b->start, b->end - b->start, pointText(*finish + by)}};
-            return edit;
-        }
+    // A line is where its ends are.
+    if (const auto ends = lineEnds(name, time)) {
+        const QPointF by = to - m_scene.at(time).objects.value(name).center();
+        const Node *a = constructorArgument(*root, "start"), *b = constructorArgument(*root, "end");
+        edit.pieces = {{a->start, a->end - a->start, pointText(ends->first + by)}, {b->start, b->end - b->start, pointText(ends->second + by)}};
+        return edit;
     }
     if (call && call->children[0].text == "move_to" && call->positional().size() == 1 && call->children.size() == 2) {
         const Node *old = call->positional()[0];
@@ -256,7 +325,8 @@ Edit Editor::place(const QString &name, QPointF to, double time, bool animate) c
     return edit;
 }
 
-Edit Editor::resize(const QString &name, double factor, double time, bool animate) const {
+Edit Editor::resize(const QString &name, double across, double up, double time, bool animate) const {
+    const double factor = std::abs(std::log(across)) > std::abs(std::log(up)) ? across : up;
     const QList<Site> all = sites(name, time);
     const Node *root = all.isEmpty() ? nullptr : chainRoot(*all[0].chain);
     if (!root)
@@ -272,15 +342,19 @@ Edit Editor::resize(const QString &name, double factor, double time, bool animat
     static const QHash<QString, QStringList> sizes{
         {"Circle", {"radius"}},   {"Dot", {"radius"}},          {"Square", {"side_length"}}, {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"outer_radius"}},   {"Text", {"font_size"}},     {"MathTypst", {"font_size"}},
-        {"Ellipse", {"width", "height"}},
+        {"Ellipse", {"width", "height"}},   {"Axes", {"x_length", "y_length"}},
     };
+    bool turned = false;
+    for (const Site &site : all)
+        turned |= lastCall(site.chain, "rotate") != nullptr;
     Edit edit;
     const QStringList keys = sizes.value(root->children[0].text);
     for (const QString &key : keys) {
         const Node *node = constructorArgument(*root, key);
         if (!node || node->kind != Node::Number)
             continue;
-        const double value = key == "font_size" ? std::max(1.0, std::round(node->number * factor)) : std::max(0.02, node->number * factor);
+        const double value = key == "font_size" ? std::max(1.0, std::round(node->number * factor))
+            : std::max(0.02, node->number * (turned || keys.size() < 2 ? factor : key == "width" || key == "x_length" ? across : up));
         edit.pieces << Edit::Piece{node->start, node->end - node->start, number(value)};
     }
     if (!edit.pieces.isEmpty() && edit.pieces.size() == keys.size())
@@ -333,6 +407,12 @@ Edit Editor::paint(const QString &name, const QString &color, double time, bool 
             edit.pieces = {{old->start, old->end - old->start, color}};
             return edit;
         }
+    // Axes take no color of their own; what they are made of does.
+    if (const Step *step = m_scene.definition(name); step && chainRoot(step->node) && isGrid(chainRoot(step->node)->children[0].text)) {
+        Edit edit;
+        edit.pieces = {{step->node.end, 0, ".set_color(" + color + ')'}};
+        return edit;
+    }
     return setArgument(name, "color", color);
 }
 
@@ -351,26 +431,33 @@ Edit Editor::setArgument(const QString &name, const QString &key, const QString 
     return edit;
 }
 
-Edit Editor::removeObject(const QString &name) const {
+Edit Editor::removeObjects(const QStringList &names) const {
     Edit edit;
+    const auto touched = [&](int start, int end) -> QString {
+        for (const QString &name : names)
+            if (mentions(start, end, name))
+                return name;
+        return {};
+    };
     auto removeLines = [&](const Step &step) {
         const int from = lineStart(step.start), to = std::min(int(s.size()), lineEnd(step.end) + 1);
         edit.pieces << Edit::Piece{from, to - from, {}};
     };
     int kept = 0;
     for (const Step &step : m_scene.steps) {
-        if (!mentions(step.start, step.end, name)) {
+        const QString name = touched(step.start, step.end);
+        if (name.isEmpty()) {
             ++kept;
             continue;
         }
-        if ((step.kind == Step::Define || step.kind == Step::Change) && step.name == name) {
+        if ((step.kind == Step::Define || step.kind == Step::Change) && names.contains(step.name)) {
             removeLines(step);
         } else if (step.kind == Step::Play || step.kind == Step::Add || step.kind == Step::Remove) {
             QList<const Node *> stay;
             bool any = false;
             for (int i = 1; i < step.node.children.size(); ++i) {
                 const Node &argument = step.node.children[i];
-                if (mentions(argument.start, argument.end, name))
+                if (!touched(argument.start, argument.end).isEmpty())
                     continue;
                 stay << &argument;
                 any |= argument.keyword.isEmpty();

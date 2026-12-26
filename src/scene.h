@@ -5,6 +5,9 @@
 #include <QMap>
 #include <QPainterPath>
 #include <QStringList>
+#include <QTransform>
+
+#include <optional>
 
 #include "pysource.h"
 
@@ -28,6 +31,9 @@ struct Object {
     QString name;
     QString kind;
     QList<Part> parts;
+    // From the numbers on its axes to the frame, for Axes and NumberPlane.
+    QTransform coordinates;
+    QPointF range;
     QRectF bounds() const;
     QPointF center() const { return bounds().center(); }
     void transform(const QTransform &transform);
@@ -98,9 +104,12 @@ public:
 // What each kind of object calls its arguments when they are given in order.
 QStringList positionalNames(const QString &kind);
 bool isKnownKind(const QString &kind);
+bool isPlot(const Py::Node &node);
+bool isGrid(const QString &kind);
 // An argument of a constructor, by name or by place, or null.
 const Py::Node *constructorArgument(const Py::Node &constructor, const QString &name);
 // The constructor under a chain of methods: Circle(…) in Circle(…).shift(UP).
+// A graph's is axes.plot(…), whose kind goes by "plot".
 const Py::Node *chainRoot(const Py::Node &node);
 // The method calls of a chain, first to last.
 QList<const Py::Node *> chainCalls(const Py::Node &node);
