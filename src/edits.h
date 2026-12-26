@@ -155,6 +155,11 @@ private:
     Edit resized(const QString &name, double across, double up, double time, bool animated, bool exact) const;
     Edit turned(const QString &name, double degrees, double time, bool animated) const;
     Edit painted(const QString &name, const QString &color, double time) const;
+    // This turn, about the object's own middle rather than that of the box
+    // round it, which is elsewhere for a triangle, a star or a word.
+    Edit steadied(const Edit &edit, const QString &name, double time, bool animated) const;
+    // Its own middle, which stays put however it is turned.
+    QPointF pivot(const Object &object, double time) const;
     // Graphs that moved together with their axes, put back on them.
     Edit withGraphs(const Edit &edit) const;
     // An argument of one animation in a play(), which there would be for all.

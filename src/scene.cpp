@@ -468,6 +468,9 @@ public:
     }
 
     const Object *objectAt(const Node *node) {
+        // Put in its own place first, which here it always is.
+        if (node && node->isMethodCall() && node->children[0].text == "update" && node->children.size() == 1)
+            node = &node->children[0].children[0];
         if (!node || node->kind != Node::Name)
             return nullptr;
         const auto it = w.objects.constFind(node->text);

@@ -989,6 +989,104 @@ private slots:
             QVERIFY(!app.backend.setProperty("function", either));
         QVERIFY(app.backend.setProperty("function", "|x|x + |x|"));
     }
+
+    // About its own middle, and back where it was after all the way round.
+    void turnsInPlace_data() {
+        QTest::addColumn<QString>("made");
+        QTest::addColumn<bool>("animate");
+        for (const char *made : {"Triangle()", "Triangle(radius=1).move_to([1, 1, 0])", "Triangle().rotate(45 * DEGREES).move_to([1, 1, 0])", "Star(outer_radius=1).move_to([1, 1, 0])",
+                                 "Star().shift(UP)", "Text(\"abg\").move_to([1, 1, 0])", "Text(\"abg\").rotate(20 * DEGREES).move_to([1, 1, 0])", "Square().move_to([1, 1, 0])"})
+            for (const bool animate : {false, true})
+                for (const char *then : {"", "\nself.play(a.animate.move_to([-1, 0, 0]))", "\nself.play(a.animate.shift(LEFT).rotate(20 * DEGREES))"})
+                    QTest::newRow(qPrintable(QString(made) + then + (animate ? " animated" : ""))) << "a = " + QString(made) + "\nself.add(a)\nself.wait()" + then << animate;
+    }
+    void turnsInPlace() {
+        QFETCH(QString, made);
+        QFETCH(bool, animate);
+        App app;
+        start(app, made.toUtf8());
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("a");
+        app.backend.setAnimating(animate);
+        // The middle of these is where the mean of a turn and its opposites is.
+        const auto points = [&] {
+            QPolygonF all;
+            for (const Part &part : app.backend.world().objects.value("a").parts)
+                for (int i = 0; i < part.path.elementCount(); ++i)
+                    all << part.path.elementAt(i);
+            return all;
+        };
+        const QPolygonF was = points();
+        QList<QPolygonF> seen;
+        for (int i = 0; i < 8; ++i) {
+            app.backend.turn(45);
+            seen << points();
+        }
+        double drift = 0, around = 0;
+        const QPolygonF half = seen[3];
+        const QPointF middle = (was[0] + half[0]) / 2;
+        for (int i = 0; i < was.size(); ++i) {
+            drift = std::max(drift, QLineF(was[i], seen[7][i]).length());
+            around = std::max(around, QLineF((was[i] + half[i]) / 2, middle).length());
+            // Every turn is about that same point.
+            for (const QPolygonF &each : std::as_const(seen))
+                around = std::max(around, std::abs(QLineF(each[i], middle).length() - QLineF(was[i], middle).length()));
+        }
+        QVERIFY2(drift < 0.05 && around < 0.05, qPrintable(QString("%1 %2 ").arg(drift).arg(around) + app.backend.source()));
+        if (made.contains("Triangle") || made.contains("Star")) {
+            const QPointF center = app.backend.world().objects.value("a").parts[0].path.toFillPolygon().boundingRect().center();
+            QVERIFY(QLineF(center, middle).length() < 0.3);
+        }
+    }
+
+    void labelsOfLabelsAreNeverLate() {
+        for (const bool later : {false, true}) {
+            App app;
+            start(app, "b = Dot().move_to([0, 2, 0])\na = Square().move_to([0, 1, 0])\nd = Dot()\nself.add(b, a, d)\nself.wait()");
+            app.backend.setTime(1);
+            const auto attach = [&](const QString &name, const QString &to) {
+                app.backend.select(name);
+                app.backend.toggle(to);
+                app.backend.attach();
+            };
+            // The one picked last goes along, whichever way that is.
+            if (later) {
+                attach("a", "b");
+                attach("d", "a");
+            } else {
+                attach("d", "a");
+                attach("a", "b");
+            }
+            const QString text = app.backend.source();
+            QCOMPARE(text.count("add_updater"), 2);
+            QCOMPARE(text.count("a.update().get_center()"), 1);
+            QCOMPARE(text.count(".update()"), 1);
+            const World world = app.backend.world();
+            QCOMPARE(world.updaters.size(), 2);
+            QVERIFY(std::any_of(world.updaters.keyBegin(), world.updaters.keyEnd(), [&](const QString &name) { return carriedBy(world, name).size() == 2; }));
+            const Scene s = Scene::read(text);
+            QCOMPARE(s.understoodSteps(), int(s.steps.size()));
+        }
+    }
+
+    void copiesAGraphFromWhereItIs() {
+        for (const bool own : {true, false}) {
+            App app;
+            start(app, "axes = Axes()\ng = axes.plot(lambda x: x**2 / 9)\nself.add(axes, g)\nself.play(" + QByteArray(own ? "g.animate.move_to([1, -1, 0]))" : "g.animate.set_color(RED))"));
+            app.backend.setTime(1);
+            app.backend.select("g");
+            const QPointF was = app.backend.world().objects.value("g").center();
+            app.backend.duplicate();
+            const QPointF is = app.backend.world().objects.value(app.backend.selected()).center();
+            QVERIFY(QLineF(is, own ? was + QPointF(0.5, -0.5) : was).length() < 0.02);
+            if (!own)
+                continue;
+            // And it is the copy that is dragged from there, not its axes.
+            app.backend.setAnimating(false);
+            app.backend.nudge(1, 0);
+            QVERIFY(QLineF(app.backend.world().objects.value(app.backend.selected()).center(), is + QPointF(1, 0)).length() < 0.02);
+        }
+    }
 };
 
 QTEST_MAIN(BackendTests)
