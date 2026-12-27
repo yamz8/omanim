@@ -1,7 +1,10 @@
+#include <QJsonDocument>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QtTest>
+#include <csignal>
 
 #include "backend.h"
 #include "cli.h"
@@ -606,6 +609,71 @@ private slots:
         QVERIFY(!app.manim.running());
         QVERIFY(!app.said.isEmpty());
         QCOMPARE(read(path), demo);
+    }
+
+    void exportsAfterTheSceneWasMoved() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        QVERIFY(QFile::rename(path, app.dir.filePath("moved.py")));
+        QSignalSpy exported(&app.manim, &Manim::exported);
+        app.picker.answer = app.dir.filePath("out.mp4");
+        app.backend.exportDialog("mp4", "l");
+        QTRY_COMPARE(exported.size(), 1);
+        QCOMPARE(read(app.picker.answer), QByteArray("film"));
+        QVERIFY(!QFileInfo::exists(path));
+    }
+
+    void commandsReadPipes() {
+        QProcess command;
+        command.start(QCoreApplication::applicationDirPath() + "/omanim", {"check", "/dev/stdin", "--json"});
+        QVERIFY(command.waitForStarted());
+        QCOMPARE(command.write(demo), demo.size());
+        command.closeWriteChannel();
+        QVERIFY(command.waitForFinished());
+        QCOMPARE(command.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(command.exitCode(), 0);
+        QCOMPARE(QJsonDocument::fromJson(command.readAllStandardOutput())["scene"].toString(), QString("Demo"));
+    }
+
+    void interruptedRendersReleaseTheirCache() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("scene.py"), tool = dir.filePath("manim");
+        QVERIFY(write(path, demo));
+        // Wait on the parent's pipe so the renderer exits even after a crash.
+        QVERIFY(write(tool, "#!/bin/bash\necho \"${@: -2:1}\" > \"$1.ready\"\nexec cat >/dev/null\n"));
+        QVERIFY(QFile::setPermissions(tool, QFile::ReadOwner | QFile::ExeOwner));
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("XDG_CACHE_HOME", dir.path());
+        env.insert("OMANIM_MANIM", tool);
+        const QString ready = dir.filePath("render.ready");
+        QProcess command;
+        command.setProcessEnvironment(env);
+        command.setProgram(QCoreApplication::applicationDirPath() + "/omanim");
+        command.setArguments({"render", path, "-o", dir.filePath("out.mp4")});
+        command.start();
+        QTRY_VERIFY(!read(ready).isEmpty());
+        const QString abandoned = QFileInfo(QString::fromUtf8(read(ready)).trimmed()).absolutePath();
+        QVERIFY(QFile::remove(ready));
+        command.kill();
+        QVERIFY(command.waitForFinished());
+        QVERIFY(QFileInfo::exists(abandoned));
+
+        command.start();
+        QTRY_VERIFY(!read(ready).isEmpty());
+        const QString active = QFileInfo(QString::fromUtf8(read(ready)).trimmed()).absolutePath();
+        QVERIFY(!QFileInfo::exists(abandoned));
+        QVERIFY(QFileInfo::exists(active));
+        const auto pid = command.processId();
+        QVERIFY(pid > 0);
+        QCOMPARE(::kill(pid, SIGINT), 0);
+        QVERIFY(command.waitForFinished());
+        QCOMPARE(command.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(command.exitCode(), 1);
+        QVERIFY(command.readAllStandardError().contains("render interrupted"));
+        QVERIFY(!QFileInfo::exists(active));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out.mp4")));
     }
 
     void commandsRejectInvalidInput() {

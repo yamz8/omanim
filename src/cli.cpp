@@ -14,7 +14,9 @@
 #include <cstdio>
 
 #include "equations.h"
+#include "filepaths.h"
 #include "manim.h"
+#include "quit.h"
 #include "scene.h"
 #include "stage.h"
 
@@ -163,6 +165,7 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     if (!manim.installed())
         return fail("Manim isn't installed: uv tool install --with typst manim");
     QEventLoop loop;
+    quitOnSignals(&loop);
     bool done = false;
     QObject::connect(&manim, &Manim::exported, &loop, [&] {
         done = true;
@@ -180,7 +183,7 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     if (!done)
         loop.exec();
     if (!done)
-        return fail(manim.error());
+        return fail(manim.running() ? QStringLiteral("render interrupted") : manim.error());
     print(stdout, options.json ? QString::fromUtf8(QJsonDocument(QJsonObject{{"output", options.output}}).toJson(QJsonDocument::Compact)) : options.output);
     return 0;
 }
@@ -209,10 +212,10 @@ int Cli::run(const QStringList &arguments) {
     if (!options.error.isEmpty())
         return fail(options.error);
     QFile file(options.file);
-    if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
+    // /dev/stdin and shell process substitutions can be pipes.
+    if (QFileInfo(file).isDir() || !file.open(QIODevice::ReadOnly))
         return fail("can't open " + options.file);
-    // QSaveFile follows symbolic links, even when the suffix looks right.
-    if (command != "check" && !options.output.isEmpty() && QFileInfo(options.output) == QFileInfo(file))
+    if (command != "check" && !options.output.isEmpty() && sameFile(options.output, options.file))
         return fail("the output would overwrite " + options.file);
     const QByteArray bytes = file.readAll();
     if (file.error() != QFileDevice::NoError)

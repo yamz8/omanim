@@ -32,6 +32,8 @@ foreach(test omanim_tests scene_tests backend_tests)
   add_test(NAME ${test} COMMAND ${test})
   set_tests_properties(${test} PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 endforeach()
+# The backend tests also exercise pipes and signals on the headless binary.
+add_dependencies(backend_tests omanim)
 
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.

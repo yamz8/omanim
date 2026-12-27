@@ -11,6 +11,7 @@
 
 #include "colors.h"
 #include "equations.h"
+#include "filepaths.h"
 
 namespace {
 
@@ -1688,7 +1689,7 @@ void Backend::redo() {
 }
 
 void Backend::renderTo(const QString &output, const QString &format, const QString &quality) {
-    if (!output.isEmpty() && !m_path.isEmpty() && QFileInfo(output) == QFileInfo(m_path)) {
+    if (!output.isEmpty() && !m_path.isEmpty() && sameFile(output, m_path)) {
         emit said(tr("Can't write to %1").arg(QFileInfo(output).fileName()));
         return;
     }

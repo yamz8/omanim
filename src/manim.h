@@ -73,6 +73,7 @@ private:
     QString m_cache;
     // A ready preview still needs its file until the next render.
     std::unique_ptr<QLockFile> m_mediaLock;
+    std::unique_ptr<QLockFile> m_runLock;
     std::unique_ptr<QTemporaryDir> m_run;
     QString m_media;
     std::unique_ptr<QProcess> m_process;
