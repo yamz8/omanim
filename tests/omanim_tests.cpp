@@ -908,8 +908,22 @@ private slots:
         QCOMPARE(wide(), meant);
         // So long that it would reach out of the frame, it is moved in.
         backend.setProperty("x", "4.5");
-        backend.setProperty("text", "a much longer line of words");
+        QTest::keyClick(window, Qt::Key_Return);
+        for (const char key : QByteArray("a much longer line of words"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
         QVERIFY(std::abs(backend.world().objects.value("t").bounds().right()) < 64.0 / 9);
+        backend.undo();
+        QVERIFY(backend.source().contains("\"one5t\""));
+        // A press on a shape doesn't lose it, either.
+        QTest::keyClick(window, Qt::Key_Return);
+        for (const char key : QByteArray("kept"))
+            QTest::keyClick(window, key);
+        auto *tool = item(window->contentItem(), "tool-Circle");
+        QVERIFY(tool);
+        QTest::mouseClick(window, Qt::LeftButton, {}, tool->mapToScene({10, 10}).toPoint());
+        QVERIFY2(backend.source().contains("\"kept\"") && backend.source().contains("Circle("), qPrintable(backend.source()));
+        backend.undo();
         backend.undo();
         QVERIFY(backend.source().contains("\"one5t\""));
         // A step's length, too, and what it says no to is explained.
@@ -982,6 +996,17 @@ private slots:
         QCOMPARE(backend.duration(), 2.0);
         QTest::mouseRelease(window, Qt::LeftButton, {}, edge + QPoint(80, 0));
         QCOMPARE(backend.source(), before);
+        // Also where it only wrote down how long it was, away and back.
+        QVERIFY(write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        s = Square()\n        self.play(Create(s))\n"));
+        backend.open(path);
+        const QString plain = backend.source();
+        const QPoint end(playhead->mapToScene({1, 0}).toPoint().x() - 3, edge.y());
+        drag(end, end + QPoint(60, 0));
+        QTest::mouseMove(window, end);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, end);
+        QCOMPARE(backend.source(), plain);
+        QVERIFY(!backend.dirty());
         // The keys work again.
         QTest::keyClick(window, Qt::Key_8);
         QVERIFY(backend.source().contains("Dot"));

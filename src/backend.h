@@ -159,7 +159,7 @@ public:
     // The selected step, or else the selected object.
     Q_INVOKABLE void removeSelected();
     Q_INVOKABLE void selectNext(int direction);
-    Q_INVOKABLE void setStepDuration(int step, double seconds, bool follows);
+    Q_INVOKABLE bool setStepDuration(int step, double seconds, bool follows);
     Q_INVOKABLE void setStepAnimation(int step, int animation, const QString &kind);
     Q_INVOKABLE void setStepPace(int step, const QString &easing);
     Q_INVOKABLE void moveStep(int direction);
@@ -202,6 +202,7 @@ private:
     void follow(QTextDocument *document);
     void read();
     void refreshWorld();
+    void arrive();
     bool apply(const Edit &edit, bool follows = false);
     bool editable();
     void load(const QString &path, const QByteArray &bytes);

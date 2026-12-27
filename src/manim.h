@@ -39,6 +39,8 @@ public:
 
     bool installed() const { return !m_command.isEmpty(); }
     bool running() const { return m_process && !m_installing; }
+    // Not a film someone asked to keep.
+    bool previewing() const { return running() && m_job.output.isEmpty(); }
     bool installing() const { return m_installing; }
     bool canInstall() const;
     double progress() const { return m_progress; }

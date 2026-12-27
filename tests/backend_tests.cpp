@@ -286,6 +286,20 @@ private slots:
         QCOMPARE(app.backend.time(), app.backend.duration() - 1);
     }
 
+    void showsNoFilmOfAnotherFile() {
+        App app;
+        start(app, "self.wait(1)");
+        QSignalSpy ready(&app.manim, &Manim::previewReady);
+        app.backend.preview();
+        QVERIFY(app.manim.previewing());
+        app.backend.newFile();
+        QVERIFY(!app.manim.running());
+        QTest::qWait(300);
+        QCOMPARE(ready.size(), 0);
+        app.backend.preview();
+        QTRY_COMPARE(ready.size(), 1);
+    }
+
     void addsWhereItCanBeSeen() {
         App app;
         start(app, "t = Text(\"a sentence as long as this\")\nself.add(t)\nself.wait(1)");

@@ -80,7 +80,13 @@ ApplicationWindow {
         { key: "M", kind: "MathTypst", name: qsTr("Equation") }
     ]
 
+    // What is typed in a field counts before anything else is done.
+    function commit() {
+        if (!code.code.activeFocus)
+            home()
+    }
     function add(kind) {
+        commit()
         closeFilm()
         if (kind === "plot") {
             backend.addGraph()
@@ -138,6 +144,7 @@ ApplicationWindow {
             film.item.seek(backend.time)
     }
     function preview() {
+        commit()
         if (!backend.manim.installed) {
             setup.open()
         } else if (waiting !== "") {
@@ -159,6 +166,7 @@ ApplicationWindow {
         showFilm = true
     }
     function wantsExport() {
+        commit()
         if (!backend.manim.installed)
             setup.open()
         else
@@ -209,7 +217,13 @@ ApplicationWindow {
                 win.show(path)
         }
         function onFailed() { failure.open() }
-        function onChanged() { if (backend.manim.installed && setup.opened) setup.close() }
+        // Each run clears away the film of the last.
+        function onChanged() {
+            if (backend.manim.running)
+                win.waiting = ""
+            if (backend.manim.installed && setup.opened)
+                setup.close()
+        }
     }
 
     // The file it was started with was there before the window.
@@ -289,7 +303,7 @@ ApplicationWindow {
         }
     }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !win.asking; onActivated: win.gesture ? win.gesture.drop() : backend.undo() }
-    Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: !win.asking; onActivated: backend.redo() }
+    Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: !win.asking && win.gesture === null; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: { win.settled(); backend.save() } }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: { win.settled(); backend.saveAs() } }
     Shortcut { sequence: "Ctrl+O"; enabled: !win.asking; onActivated: win.leaveFor(backend.openDialog) }
@@ -378,7 +392,7 @@ ApplicationWindow {
                     plain: true
                     mode: true
                     checked: backend.animating
-                    onClicked: backend.animating = !backend.animating
+                    onClicked: { win.commit(); backend.animating = !backend.animating }
                 }
                 ActionButton { objectName: "codeButton"; pad: win.headPad; Layout.fillWidth: win.width < 560; Layout.minimumWidth: 40; Layout.maximumWidth: implicitWidth; text: qsTr("Code"); hint: "C"; plain: true; checked: win.showCode; onClicked: win.toggleCode(false) }
                 ActionButton {
@@ -814,7 +828,7 @@ ApplicationWindow {
                                 text: playing ? qsTr("Pause") : qsTr("Play")
                                 hint: text + " (" + qsTr("Space") + ")"
                                 contentItem: Item { ToolSign { anchors.centerIn: parent; kind: play.playing ? "pause" : "play" } }
-                                onClicked: win.showFilm ? film.item.toggle() : backend.togglePlaying()
+                                onClicked: { win.commit(); win.showFilm ? film.item.toggle() : backend.togglePlaying() }
                             }
                             ActionButton {
                                 width: 40
@@ -825,7 +839,7 @@ ApplicationWindow {
                                 text: qsTr("Add pause")
                                 hint: text + " (W)"
                                 contentItem: Item { ToolSign { anchors.centerIn: parent; kind: "wait" } }
-                                onClicked: backend.addWait()
+                                onClicked: { win.commit(); backend.addWait() }
                             }
                         }
                     }

@@ -280,10 +280,8 @@ Item {
             id: grip
             objectName: "grip"
             property bool dropped: false
-            property real was: 0
             function drop() {
-                const now = backend.timeline.find(each => each.step === step)
-                if (changed && !dropped && now && now.duration !== was)
+                if (changed && !dropped)
                     backend.undo()
                 dropped = true
             }
@@ -332,18 +330,15 @@ Item {
                 backend.selectedStep = step
                 scale0 = pane.scale_
                 for (const each of backend.timeline)
-                    if (each.step === step) {
+                    if (each.step === step)
                         begin = each.begin
-                        was = each.duration
-                    }
             }
             property real scale0: 1
             onPositionChanged: mouse => {
                 if (!pressed || step < 0 || dropped)
                     return
                 const seconds = Math.max(0.1, Math.round(((mouse.x - pane.inset) / scale0 - begin) * 10) / 10)
-                backend.setStepDuration(step, seconds, changed)
-                changed = true
+                changed = backend.setStepDuration(step, seconds, changed) || changed
             }
             onReleased: step = -1
             onCanceled: step = -1

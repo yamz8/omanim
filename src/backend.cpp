@@ -357,7 +357,7 @@ void Backend::setSceneName(const QString &name) {
     emit sceneChanged();
     refreshWorld();
     emit selectionChanged();
-    emit opened();
+    arrive();
 }
 
 QVariantList Backend::timeline() const {
@@ -407,6 +407,13 @@ void Backend::togglePlaying() {
     emit playingChanged();
     if (!m_playing)
         emit selectionChanged();
+}
+
+// A film of what was here before is no preview of this.
+void Backend::arrive() {
+    if (m_manim->previewing())
+        m_manim->cancel();
+    emit opened();
 }
 
 void Backend::showWork() {
@@ -1412,7 +1419,8 @@ bool Backend::setProperty(const QString &key, const QString &value) {
             return false;
         }
         const auto fits = [this, &name] {
-            const QRectF box = m_world.objects.value(name).bounds();
+            // As written: the canvas may show what is being typed already.
+            const QRectF box = m_scene.at(m_time).objects.value(name).bounds();
             return std::abs(box.left()) <= frameWidth / 2 && std::abs(box.right()) <= frameWidth / 2;
         };
         const bool fitted = fits();
@@ -1517,10 +1525,10 @@ void Backend::removeSelected() {
     }
 }
 
-void Backend::setStepDuration(int step, double seconds, bool follows) {
+bool Backend::setStepDuration(int step, double seconds, bool follows) {
     // An hour is more than any step means to take.
-    if (editable() && step >= 0 && step < m_scene.steps.size() && m_scene.steps[step].timed() && std::isfinite(seconds))
-        apply(editor().setDuration(step, std::min(seconds, 3600.0)), follows);
+    return editable() && step >= 0 && step < m_scene.steps.size() && m_scene.steps[step].timed() && std::isfinite(seconds)
+        && apply(editor().setDuration(step, std::min(seconds, 3600.0)), follows);
 }
 
 void Backend::setStepAnimation(int step, int animation, const QString &kind) {
@@ -1743,7 +1751,7 @@ void Backend::open(const QString &path) {
         return;
     }
     load(absolute, bytes);
-    emit opened();
+    arrive();
 }
 
 void Backend::openDialog() { m_picker->openScene(m_path.isEmpty() ? QDir::homePath() : QFileInfo(m_path).absolutePath()); }
@@ -1756,6 +1764,7 @@ void Backend::newFile() {
     setText(Editor::starter());
     watch();
     emit fileChanged();
+    arrive();
 }
 
 void Backend::save() {

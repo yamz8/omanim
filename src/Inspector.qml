@@ -50,6 +50,11 @@ Item {
             same.goOn(cursor)
         return true
     }
+    // What was being typed counts first, and the keys are for the canvas.
+    function act(action) {
+        done()
+        action()
+    }
     function editText() {
         for (let i = 0; i < fields.count; ++i)
             if (fields.itemAt(i) && fields.itemAt(i).modelData.text) {
@@ -251,7 +256,7 @@ Item {
                             border.width: over.containsMouse && !swatch.current ? 2 : 1
                             border.color: Qt.alpha(theme.foreground, over.containsMouse && !swatch.current ? 0.8 : 0.25)
                         }
-                        MouseArea { id: over; anchors.fill: parent; hoverEnabled: true; onClicked: backend.paint(swatch.modelData[0]) }
+                        MouseArea { id: over; anchors.fill: parent; hoverEnabled: true; onClicked: inspector.act(() => backend.paint(swatch.modelData[0])) }
                     }
                 }
             }
@@ -265,7 +270,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Move %1 along %2").arg(inspector.what.rider || "").arg(inspector.what.path || "")
                     key: "F"
-                    onClicked: backend.follow()
+                    onClicked: inspector.act(() => backend.follow())
                 }
                 ActionRow {
                     objectName: "attach"
@@ -275,7 +280,7 @@ Item {
                     text: qsTr("Attach %1 to %2").arg(inspector.what.attaches || "").arg(inspector.what.to || "")
                     key: "L"
                     hint: qsTr("From here on it stays beside it, wherever that goes (L)")
-                    onClicked: backend.attach()
+                    onClicked: inspector.act(() => backend.attach())
                 }
                 ActionRow {
                     objectName: "tie"
@@ -288,7 +293,7 @@ Item {
                         : tie === "step" ? qsTr("Keep %1 in step with %2").arg(inspector.what.tied).arg(to[0])
                         : qsTr("Keep %1 between %2 and %3").arg(inspector.what.tied).arg(to[0]).arg(to[1])
                     key: "K"
-                    onClicked: backend.tie()
+                    onClicked: inspector.act(() => backend.tie())
                 }
                 ActionRow {
                     objectName: "turnInto"
@@ -297,7 +302,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Turn %1 into %2").arg(inspector.what.turns || "").arg(inspector.what.into || "")
                     key: "I"
-                    onClicked: backend.turnInto()
+                    onClicked: inspector.act(() => backend.turnInto())
                 }
                 ActionRow {
                     objectName: "detach"
@@ -306,7 +311,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Detach from %1").arg(inspector.what.attached || "")
                     key: "L"
-                    onClicked: backend.detach()
+                    onClicked: inspector.act(() => backend.detach())
                 }
                 ActionRow {
                     objectName: "anew"
@@ -317,7 +322,7 @@ Item {
                     text: checked ? qsTr("Now move it") : qsTr("Start another move")
                     key: "N"
                     hint: qsTr("Until then, dragging corrects the move that ends here (N)")
-                    onClicked: backend.startMove()
+                    onClicked: inspector.act(() => backend.startMove())
                 }
             }
             Rows {
@@ -326,7 +331,7 @@ Item {
                     Layout.fillWidth: true
                     text: qsTr("Bring in here")
                     hint: qsTr("It isn't on screen at the playhead")
-                    onClicked: backend.bringIn(inspector.what.name)
+                    onClicked: inspector.act(() => backend.bringIn(inspector.what.name))
                 }
             }
 
@@ -382,7 +387,7 @@ Item {
                         text: modelData[1]
                         hint: "rate_func=" + modelData[0]
                         checked: inspector.what.pace === modelData[0]
-                        onClicked: backend.setStepPace(backend.selectedStep, modelData[0])
+                        onClicked: inspector.act(() => backend.setStepPace(backend.selectedStep, modelData[0]))
                     }
                 }
             }
@@ -426,15 +431,15 @@ Item {
             }
             Rows {
                 visible: inspector.type !== ""
-                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Earlier"); key: "["; onClicked: backend.moveStep(-1) }
-                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Later"); key: "]"; onClicked: backend.moveStep(1) }
+                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Earlier"); key: "["; onClicked: inspector.act(() => backend.moveStep(-1)) }
+                ActionRow { visible: inspector.type === "play" || inspector.type === "wait"; Layout.fillWidth: true; Layout.preferredWidth: 1; text: qsTr("Later"); key: "]"; onClicked: inspector.act(() => backend.moveStep(1)) }
                 ActionRow {
                     visible: inspector.type === "play"
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
                     text: qsTr("Play with the one before")
                     key: "J"
-                    onClicked: backend.joinPrevious()
+                    onClicked: inspector.act(() => backend.joinPrevious())
                 }
                 ActionRow {
                     visible: inspector.type === "several" || (inspector.type === "object" && !!inspector.what.shown)
@@ -442,7 +447,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Fade out here")
                     key: "X"
-                    onClicked: backend.takeAway()
+                    onClicked: inspector.act(() => backend.takeAway())
                 }
                 ActionRow {
                     visible: inspector.type === "object" || inspector.type === "several"
@@ -450,7 +455,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Duplicate")
                     key: "Ctrl+D"
-                    onClicked: backend.duplicate()
+                    onClicked: inspector.act(() => backend.duplicate())
                 }
                 ActionRow {
                     visible: inspector.type !== "several"
@@ -464,7 +469,7 @@ Item {
                     Layout.preferredWidth: 1
                     text: qsTr("Delete")
                     key: "Delete"
-                    onClicked: backend.removeSelected()
+                    onClicked: inspector.act(() => backend.removeSelected())
                 }
             }
         }

@@ -72,13 +72,17 @@ GridLayout {
         property string meant: ""
         // The value may be the same again, rounded: bind to it anew.
         function restore() { refused = ""; text = Qt.binding(() => field.value) }
+        // Outlives this, to tell of its end.
+        readonly property var life: ({ over: false })
+        Component.onDestruction: life.over = true
         function take() {
+            const mine = life
             if (text !== field.value && field.editable && field.commit(text) === false) {
                 refused = text
                 return false
             }
             // The change may have made the fields anew, without this one.
-            if (typeof restore === "function")
+            if (!mine.over && typeof restore === "function")
                 restore()
             return true
         }
