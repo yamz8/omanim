@@ -20,7 +20,7 @@ Drag a corner to size a shape, or an end of a line or arrow to point it somewher
 
 Press `G` for a graph. It comes with axes when there are none, and its function is written as on paper: `x^2 / 4 - 2 sin(x)`, `e^x` or `|x|`. What is written together belongs together: `1/2x` is one over 2x, and `1/2 x` is half of x. One without values everywhere, such as `sqrt(x)` or `1/x`, is drawn where it has them. A graph stays on its axes, so dragging either moves both.
 
-`C` shows the code beside the canvas. Drag the line between them to give either more room, and double-click it to put it back.
+`C` shows the code beside the canvas, with the line that makes what you picked marked in it. Drag the line between them to give either more room, and double-click it to put it back.
 
 On the timeline, drag a step to another place, or its right edge to change how long it takes. The panel sets its pace: smooth, even, or there and back. `[` and `]` move it too, and `J` plays it together with the one before. Ctrl and the mouse wheel zoom it. The keys work on the step you click, or else on the one at the playhead.
 
@@ -28,7 +28,7 @@ Each change touches only the characters it has to. Comments, loops and everythin
 
 ## What the canvas shows
 
-The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
+The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path, labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
 
 Equations are written in [Typst](https://typst.app/docs/reference/math/)'s syntax with Manim's `MathTypst`, so they need no LaTeX.
 
@@ -40,7 +40,7 @@ Previews and exports are rendered by Manim, which Omanim offers to install when 
 uv tool install --with typst manim
 ```
 
-It looks for `manim` on the `PATH`, then in `~/.local/bin`. `OMANIM_MANIM=/path/to/manim` picks another. While a preview shows, the timeline seeks in it. Rendering runs the Python in the file, so Omanim only does it when you ask, never on opening one.
+It looks for `manim` on the `PATH`, then in `~/.local/bin`. `OMANIM_MANIM=/path/to/manim` picks another. A preview that finishes while you work on waits until you press `R` again. While it shows, the timeline seeks in it. Rendering runs the Python in the file, so Omanim only does it when you ask, never on opening one.
 
 Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 4K.
 
@@ -74,7 +74,7 @@ Exports are MP4, GIF, transparent MOV, or the last frame as a PNG, from 480p to 
 | J | Play with the one before |
 | PgUp, PgDn, Home, End | Step before or after, start or end |
 | C, Ctrl+E | Show or hide the code |
-| Escape | Leave the code, the preview or the render |
+| Escape | Let go of a drag, or leave the code, the preview or the render |
 | R, Ctrl+R | Preview with Manim |
 | Ctrl+Shift+E | Export |
 | Ctrl+Z, Ctrl+Shift+Z | Undo, redo |
