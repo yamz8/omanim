@@ -233,6 +233,9 @@ ApplicationWindow {
         }
     }
 
+    // A plain launch starts at the same point as New.
+    Component.onCompleted: backend.showWork()
+
     FrameAnimation {
         running: backend.playing
         onTriggered: backend.advance(Math.min(frameTime, 0.1))

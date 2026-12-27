@@ -841,6 +841,15 @@ private slots:
         QVERIFY(opened.stage);
         auto *window = opened.window;
         Backend &backend = opened.backend;
+        // The starter has nothing to show yet. Its pause follows the first shape.
+        QCOMPARE(backend.time(), 0.0);
+        QTest::keyClick(window, Qt::Key_End);
+        QCOMPARE(backend.time(), 1.0);
+        QTest::keyClick(window, Qt::Key_N, Qt::ControlModifier);
+        QCOMPARE(backend.time(), 0.0);
+        QTest::keyClick(window, Qt::Key_1);
+        QVERIFY(backend.source().contains("self.play(Create(circle))\n        self.wait(1)"));
+
         const auto scene = [&](const char *name, const QByteArray &body) {
             const QString path = opened.dir.path() + '/' + name;
             if (!write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        c = Circle()\n        self.play(Create(c))\n" + body))
