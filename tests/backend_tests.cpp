@@ -103,6 +103,38 @@ private slots:
         QCOMPARE(app.said.size(), 1);
     }
 
+    void preservesUtf8MarkAndMixedLineEndings() {
+        App app;
+        const QString path = app.dir.filePath("mixed.py");
+        const QByteArray mark = "\xef\xbb\xbf";
+        const QByteArray mixed = mark + demo + "        self.wait(2)\r\n";
+        QVERIFY(write(path, mixed));
+        app.backend.open(path);
+        QCOMPARE(app.backend.source().toUtf8(), demo + "        self.wait(2)\n");
+        QVERIFY(!app.backend.dirty());
+        app.backend.addWait();
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QVERIFY(!app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), mixed);
+
+        // Other editors can change the encoding signature between saves.
+        QVERIFY(write(path, demo + "        self.wait(4)\r\n"));
+        QTRY_COMPARE(app.backend.duration(), 5.0);
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(write(path, mark + demo));
+        QTRY_COMPARE(app.backend.duration(), 1.0);
+        QVERIFY(!app.backend.conflict());
+        app.backend.addWait();
+        app.backend.save();
+        QCOMPARE(read(path), mark + app.backend.source().toUtf8());
+        app.backend.newFile();
+        app.picker.answer = app.dir.filePath("new.py");
+        app.backend.save();
+        QCOMPARE(read(app.picker.answer), app.backend.source().toUtf8());
+    }
+
     void followsAnotherEditor() {
         App app;
         const QString path = app.dir.filePath("demo.py");
@@ -129,6 +161,61 @@ private slots:
         QCOMPARE(read(path), theirs);
         app.backend.keepMine();
         app.backend.save();
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void keepsMineAfterTheOtherFileDisappears() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, demo + "# changed\n"));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::remove(path));
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+        QVERIFY(!app.backend.dirty());
+
+        // The watcher can see the deletion before the user makes a choice.
+        app.backend.addWait();
+        QVERIFY(write(path, demo));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::remove(path));
+        QTRY_VERIFY(!app.backend.conflict());
+        app.backend.save();
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void asksBeforeReplacingAnUnreadableConflict() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray theirs = demo + "# changed\n";
+        QVERIFY(write(path, theirs));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        // Dismiss the portal the first time. Nothing should be overwritten.
+        app.backend.keepMine();
+        QCOMPARE(app.picker.suggested, path);
+        QVERIFY(app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), theirs);
+        QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.picker.answer = path;
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
         QCOMPARE(read(path), app.backend.source().toUtf8());
     }
 

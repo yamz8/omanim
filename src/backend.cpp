@@ -192,7 +192,7 @@ bool isRenamed(const Py::Node &lambda, const QString &body) {
 
 Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent)
     : QObject(parent), m_picker(picker), m_manim(manim), m_theme(theme) {
-    m_onDisk = Editor::starter().toUtf8();
+    rememberDisk(Editor::starter().toUtf8());
     auto *document = new QTextDocument(this);
     document->setPlainText(Editor::starter());
     follow(document);
@@ -240,7 +240,7 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         }
         if (saving == Saving::Film)
             renderTo(path, m_exportFormat, m_exportQuality);
-        else if (!write(path))
+        else if (!write(path, saving == Saving::Replace))
             emit saveDismissed();
     });
     connect(picker, &FilePicker::cancelled, this, [this] {
@@ -284,7 +284,7 @@ void Backend::read() {
     if (text == m_source && !m_scene.names.isEmpty())
         return;
     m_source = text;
-    const bool dirty = sourceBytes() != m_onDisk;
+    const bool dirty = text != m_savedSource;
     if (dirty != m_dirty) {
         m_dirty = dirty;
         emit fileChanged();
@@ -1738,19 +1738,30 @@ void Backend::setText(const QString &text) {
     emit undoChanged();
 }
 
+void Backend::rememberDisk(const QByteArray &bytes) {
+    m_onDisk = bytes;
+    m_savedSource = QString::fromUtf8(bytes).replace("\r\n", "\n");
+    m_conflict = false;
+}
+
 void Backend::load(const QString &path, const QByteArray &bytes) {
     m_path = path;
-    m_onDisk = bytes;
-    m_conflict = false;
-    QString text = QString::fromUtf8(bytes);
-    m_crlf = text.contains("\r\n");
-    setText(text.replace("\r\n", "\n"));
+    rememberDisk(bytes);
+    setText(m_savedSource);
     watch();
     emit fileChanged();
 }
 
 QByteArray Backend::sourceBytes() const {
-    return (m_crlf ? QString(m_source).replace('\n', "\r\n") : m_source).toUtf8();
+    if (m_source == m_savedSource)
+        return m_onDisk;
+    QByteArray bytes = m_source.toUtf8();
+    if (m_onDisk.contains("\r\n"))
+        bytes.replace("\n", "\r\n");
+    // QString::fromUtf8 consumes a leading byte order mark.
+    if (m_onDisk.startsWith("\xef\xbb\xbf"))
+        bytes.prepend("\xef\xbb\xbf");
+    return bytes;
 }
 
 // A replacement from another editor needs the same checks as the first open.
@@ -1759,8 +1770,7 @@ bool Backend::readScene(const QString &path, QByteArray *bytes) {
         emit said(tr("Can't open %1").arg(QFileInfo(path).fileName()));
         return false;
     }
-    // Saving it again would write other bytes than it had.
-    if (QString::fromUtf8(*bytes).toUtf8() != *bytes) {
+    if (!bytes->isValidUtf8()) {
         emit said(tr("%1 isn't UTF-8 text").arg(QFileInfo(path).fileName()));
         return false;
     }
@@ -1780,10 +1790,8 @@ void Backend::openDialog() { m_picker->openScene(m_path.isEmpty() ? QDir::homePa
 
 void Backend::newFile() {
     m_path.clear();
-    m_onDisk = Editor::starter().toUtf8();
-    m_conflict = false;
-    m_crlf = false;
-    setText(Editor::starter());
+    rememberDisk(Editor::starter().toUtf8());
+    setText(m_savedSource);
     watch();
     emit fileChanged();
     arrive();
@@ -1792,7 +1800,7 @@ void Backend::newFile() {
 void Backend::save() {
     if (m_path.isEmpty()) {
         saveAs();
-    } else if (m_conflict) {
+    } else if (m_conflict && QFileInfo::exists(m_path)) {
         emit said(tr("The file changed on disk. Pick a version first."));
         // Reopen the question after "Decide later".
         emit fileChanged();
@@ -1807,12 +1815,12 @@ void Backend::saveAs() {
     m_picker->save(m_path.isEmpty() ? QDir::homePath() + "/scene.py" : m_path, tr("Save scene"));
 }
 
-bool Backend::write(const QString &path) {
+bool Backend::write(const QString &path, bool replaceConfirmed) {
     // Through a link, to the file it stands for.
     const QFileInfo info(path);
     const QString target = info.exists() ? info.canonicalFilePath() : path;
     // The disk may have changed a moment ago, before the watcher said so.
-    if (path == m_path && info.exists()) {
+    if (!replaceConfirmed && path == m_path && info.exists()) {
         QByteArray now;
         if (!readScene(target, &now))
             return false;
@@ -1829,12 +1837,11 @@ bool Backend::write(const QString &path) {
         return false;
     }
     m_path = path;
-    m_onDisk = bytes;
+    rememberDisk(bytes);
     // Neither arrow-key moves nor typing should merge across a save.
     m_nudged = -1;
     m_document->setModified(false);
     m_dirty = false;
-    m_conflict = false;
     watch();
     emit fileChanged();
     emit saved();
@@ -1845,15 +1852,27 @@ void Backend::watch() {
     const QStringList before = m_watcher.files() + m_watcher.directories();
     if (!before.isEmpty())
         m_watcher.removePaths(before);
-    // The folder too: most editors save by putting a new file in its place.
-    if (!m_path.isEmpty())
-        m_watcher.addPaths({m_path, QFileInfo(m_path).absolutePath()});
+    // The folder also catches replacements when the file can't be watched.
+    if (!m_path.isEmpty()) {
+        const QFileInfo info(m_path);
+        m_watcher.addPath(info.absolutePath());
+        if (info.isReadable())
+            m_watcher.addPath(m_path);
+    }
 }
 
 void Backend::diskChanged() {
-    if (m_path.isEmpty() || !QFileInfo::exists(m_path))
+    if (m_path.isEmpty())
         return;
-    if (!m_watcher.files().contains(m_path))
+    const QFileInfo info(m_path);
+    if (!info.exists()) {
+        if (std::exchange(m_conflict, false)) {
+            m_dirty = true;
+            emit fileChanged();
+        }
+        return;
+    }
+    if (info.isReadable() && !m_watcher.files().contains(m_path))
         m_watcher.addPath(m_path);
     QByteArray bytes;
     if (readScene(m_path, &bytes))
@@ -1883,27 +1902,33 @@ void Backend::reload() {
 }
 
 void Backend::replaceText(const QByteArray &bytes) {
-    m_onDisk = bytes;
-    m_conflict = false;
-    QString text = QString::fromUtf8(bytes);
-    m_crlf = text.contains("\r\n");
+    rememberDisk(bytes);
     QTextCursor cursor(m_document);
     cursor.beginEditBlock();
     cursor.select(QTextCursor::Document);
-    cursor.insertText(text.replace("\r\n", "\n"));
+    cursor.insertText(m_savedSource);
     cursor.endEditBlock();
-    m_dirty = sourceBytes() != m_onDisk;
+    m_dirty = m_source != m_savedSource;
     emit fileChanged();
 }
 
 // Keeps what is here; the next save replaces what is on disk.
 void Backend::keepMine() {
-    QByteArray bytes;
-    if (!readScene(m_path, &bytes))
-        return;
-    m_onDisk = bytes;
-    m_dirty = sourceBytes() != m_onDisk;
-    m_conflict = false;
+    if (QFileInfo::exists(m_path)) {
+        QByteArray bytes;
+        if (!readScene(m_path, &bytes)) {
+            // Only the portal can confirm replacing a file we couldn't check.
+            m_saving = Saving::Replace;
+            m_picker->save(m_path, tr("Save scene"));
+            return;
+        }
+        rememberDisk(bytes);
+        m_dirty = m_source != m_savedSource;
+    } else {
+        // There is no other version left. Save will recreate the file.
+        m_conflict = false;
+        m_dirty = true;
+    }
     emit fileChanged();
 }
 

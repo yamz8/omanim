@@ -208,11 +208,12 @@ private:
     bool apply(const Edit &edit, bool follows = false);
     bool editable();
     QByteArray sourceBytes() const;
+    void rememberDisk(const QByteArray &bytes);
     bool readScene(const QString &path, QByteArray *bytes);
     void load(const QString &path, const QByteArray &bytes);
     void replaceText(const QByteArray &bytes);
     void setText(const QString &text);
-    bool write(const QString &path);
+    bool write(const QString &path, bool replaceConfirmed = false);
     void watch();
     void diskChanged();
     void reconcile(const QByteArray &bytes);
@@ -255,10 +256,11 @@ private:
     QTimer m_diskSettled;
 
     QString m_path;
+    // Watch the bytes for external changes and compare edits as plain text.
     QByteArray m_onDisk;
+    QString m_savedSource;
     bool m_dirty = false;
     bool m_conflict = false;
-    bool m_crlf = false;
 
     QString m_source;
     QString m_wantedScene;
@@ -309,7 +311,7 @@ private:
     int m_undoSteps = 0;
     bool m_applying = false;
 
-    enum class Saving { Nothing, Scene, Film };
+    enum class Saving { Nothing, Scene, Replace, Film };
     Saving m_saving = Saving::Nothing;
     QString m_exportFormat, m_exportQuality;
 };
