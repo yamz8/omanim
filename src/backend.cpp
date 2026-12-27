@@ -203,7 +203,7 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         // Nothing is made anew under someone who types.
         if (m_typing) {
             if (!m_draft.isEmpty())
-                m_world = Scene::read(m_draft, m_scene.name, m_scene.which).at(m_time);
+                showDraft();
             m_late = true;
             emit stageChanged();
             return;
@@ -332,12 +332,20 @@ void Backend::read() {
     emit selectionChanged();
 }
 
-double Backend::sameMoment(const Scene &before, double time) const {
-    if (before.steps.size() == m_scene.steps.size() && before.name == m_scene.name && time > 0)
+double Backend::sameMoment(const Scene &before, double time) const { return sameMoment(before, m_scene, time); }
+
+double Backend::sameMoment(const Scene &before, const Scene &after, double time) {
+    if (before.steps.size() == after.steps.size() && before.name == after.name && time > 0)
         for (int i = int(before.steps.size()) - 1; i >= 0; --i)
             if (before.steps[i].timed() && std::abs(before.steps[i].finish() - time) < 1e-6)
-                return m_scene.steps[i].finish();
-    return std::min(time, m_scene.duration);
+                return after.steps[i].finish();
+    return std::min(time, after.duration);
+}
+
+// More letters take longer to write: at the end of that, all of them show.
+void Backend::showDraft() {
+    const Scene after = Scene::read(m_draft, m_scene.name, m_scene.which);
+    m_world = after.at(sameMoment(m_scene, after, m_time));
 }
 
 void Backend::refreshWorld() {
@@ -656,7 +664,7 @@ bool Backend::apply(const Edit &edit, bool follows) {
         if (!edit.error.isEmpty() || edit.pieces.isEmpty())
             return false;
         m_draft = edit.applied(m_source);
-        m_world = Scene::read(m_draft, m_scene.name, m_scene.which).at(m_time);
+        showDraft();
         return true;
     }
     if (!edit.error.isEmpty()) {

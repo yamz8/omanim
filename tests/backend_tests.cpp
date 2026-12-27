@@ -286,6 +286,19 @@ private slots:
         QCOMPARE(app.backend.time(), app.backend.duration() - 1);
     }
 
+    void showsAllThatIsTyped() {
+        App app;
+        start(app, "t = Text(\"a\")\nself.play(Write(t))");
+        app.backend.setTime(app.backend.duration());
+        app.backend.select("t");
+        // Longer to write than what was there, it is still seen written out.
+        app.backend.draft("text", "The slope of a wave");
+        const double typed = app.backend.world().objects.value("t").bounds().width();
+        QVERIFY(app.backend.setProperty("text", "The slope of a wave"));
+        app.backend.setTime(app.backend.duration());
+        QCOMPARE(typed, app.backend.world().objects.value("t").bounds().width());
+    }
+
     void showsNoFilmOfAnotherFile() {
         App app;
         start(app, "self.wait(1)");

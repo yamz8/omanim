@@ -231,6 +231,8 @@ private:
     bool correcting() const;
     // Where a time in `before` is now: the end of a step stays its end.
     double sameMoment(const Scene &before, double time) const;
+    static double sameMoment(const Scene &before, const Scene &after, double time);
+    void showDraft();
     bool moveTo(const QList<QPair<QString, QPointF>> &places, bool follows);
     bool takesFunction(const Edit &edit) const;
     void setGuides(const QVariantList &guides);
