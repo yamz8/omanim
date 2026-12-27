@@ -108,6 +108,19 @@ private slots:
         QVERIFY(!Scene::read(scene("d = Axes(x_range=[0, 1e9, 1e-9])")).steps[0].understood);
     }
 
+    void boundsTicksAndSamplesAtTheChosenSpacing() {
+        const Scene tiny = Scene::read(scene("a = Axes(x_range=[0, 1e-10, 1e-11], tips=False)\nb = Axes(x_range=[0, 10, 1], tips=False)"));
+        const World world = tiny.at(0);
+        QCOMPARE(world.objects.value("a").parts.size(), world.objects.value("b").parts.size());
+        QCOMPARE(world.objects.value("a").bounds().width(), world.objects.value("b").bounds().width());
+
+        // With no spacing of its own, the wider plot inherits the fine ticks.
+        const Scene plots = Scene::read(scene("a = Axes(x_range=[0, 1, 0.01])\ng = a.plot(lambda x: x, x_range=[0, 11])\n"
+                                              "h = a.plot(lambda x: x, x_range=[0, 11, 0.1])"));
+        QVERIFY(!plots.steps[1].understood);
+        QVERIFY(plots.steps[2].understood);
+    }
+
     void addsAGraphWithAxesOrOnThem() {
         const QString text = Editor::starter();
         const QString made = Editor(text, Scene::read(text)).addGraph({}, 0).applied(text);

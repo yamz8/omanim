@@ -652,6 +652,7 @@ public:
     struct Range {
         double from, to, step;
     };
+    static constexpr int maxTicks = 1000;
     Range range(const Node *node, Range fallback) {
         if (!node)
             return fallback;
@@ -659,7 +660,7 @@ public:
         const auto to = from ? number(&node->children[1]) : std::nullopt;
         const auto step = to && node->children.size() > 2 ? number(&node->children[2]) : std::optional(1.0);
         // Ticks past counting would be a gray bar, and take forever.
-        if (!to || !step || *to <= *from || *step <= 0 || (*to - *from) / *step > 1000) {
+        if (!to || !step || *to <= *from || *step <= 0 || (*to - *from) / *step > maxTicks) {
             unknown = true;
             return fallback;
         }
@@ -699,7 +700,10 @@ public:
             QList<double> values;
             // Counted from zero when it is inside, as Manim does.
             const double base = range.from < 0 && range.to > 0 ? 0 : range.from;
-            for (double k = std::ceil((range.from - base) / range.step - 1e-9); base + k * range.step <= range.to + 1e-9; ++k)
+            // The tolerance is in ticks. On a tiny axis even 1e-9 units
+            // past the end could add millions of marks.
+            const double last = (range.to - base) / range.step + 1e-9;
+            for (double k = std::ceil((range.from - base) / range.step - 1e-9); k <= last; ++k)
                 values << base + k * range.step;
             return values;
         };
@@ -708,17 +712,17 @@ public:
             // other, which shows as they are drawn.
             auto outward = [&](const Range &range) {
                 QList<double> values = marks(range);
-                const auto below = std::partition_point(values.begin(), values.end(), [](double at) { return at < -1e-9; });
+                const auto below = std::partition_point(values.begin(), values.end(), [](double at) { return at < 0; });
                 std::reverse(values.begin(), below);
                 std::rotate(values.begin(), below, values.end());
                 return values;
             };
             const QColor blue = manimColor("BLUE_D");
             for (const double at : outward(y))
-                if (at > y.from + 1e-9 && at < y.to - 1e-9)
+                if (at > y.from + y.step * 1e-9 && at < y.to - y.step * 1e-9)
                     object.parts << stroke(map.map(QPointF(x.from, at)), map.map(QPointF(x.to, at)), 2, blue);
             for (const double at : outward(x))
-                if (at > x.from + 1e-9 && at < x.to - 1e-9)
+                if (at > x.from + x.step * 1e-9 && at < x.to - x.step * 1e-9)
                     object.parts << stroke(map.map(QPointF(at, y.from)), map.map(QPointF(at, y.to)), 2, blue);
         }
         auto axis = [&](bool across) {
@@ -739,7 +743,7 @@ public:
                 return;
             const double origin = across ? cx : cy;
             for (const double at : marks(range))
-                if (std::abs(at - origin) > 1e-9 && !(tips && at > range.to - 1e-9))
+                if (std::abs(at - origin) > range.step * 1e-9 && !(tips && at > range.to - range.step * 1e-9))
                     object.parts << stroke(place(at) - side * 0.1, place(at) + side * 0.1, 2);
         };
         axis(true);
@@ -758,19 +762,22 @@ public:
         // Ten points to a tick, unless the graph's own range says how far apart.
         if (!given || given->children.size() < 3)
             over.step = axes.step / 10;
+        // A plot may span much more than its axes. Check the final spacing
+        // and count by index, since adding a small step to a large x can stall.
+        const double intervals = std::ceil((over.to - over.from) / over.step);
+        if (!(intervals >= 1 && intervals <= 10 * maxTicks) || over.from + over.step == over.from)
+            return false;
         m_strange = false;
         // A point Manim takes without a value there leaves the film without the
         // graph, so the canvas mustn't show one.
-        for (double x = over.from; x < over.to + over.step; x += over.step) {
-            const auto y = valueAt(*function, std::min(x, over.to));
-            if (!y || std::abs(*y) > 1e6 || m_strange)
-                return false;
-        }
         QList<QPointF> points;
-        const int count = int(std::ceil((over.to - over.from) / over.step));
+        const int count = int(intervals);
         for (int i = 0; i <= count; ++i) {
             const double x = i == count ? over.to : over.from + i * over.step;
-            points << axes.coordinates.map(QPointF(x, valueAt(*function, x).value_or(0)));
+            const auto y = valueAt(*function, x);
+            if (!y || std::abs(*y) > 1e6 || m_strange)
+                return false;
+            points << axes.coordinates.map(QPointF(x, *y));
         }
         Part part;
         part.path = smoothThrough(points);
