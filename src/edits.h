@@ -139,6 +139,9 @@ public:
     // Plays a step's animations together with the ones before it.
     Edit joinPrevious(int step) const;
 
+    // The graph this stands on, on top of any other.
+    QString graphUnder(const QString &name, double time) const;
+
 private:
     struct Site {
         const Step *step;
@@ -156,8 +159,6 @@ private:
     QString graphColor() const;
     // The ride with its end moved to this place on its path.
     Edit reroute(const QString &name, const Animation &ride, const Step &step, QPointF to) const;
-    // The graph this stands on, on top of any other.
-    QString graphUnder(const QString &name, double time) const;
     // What follows this object asks it to go first from here on.
     void wait(Edit *edit, const QString &name) const;
     QString freeName(const QString &base, const QStringList &taken = {}) const;

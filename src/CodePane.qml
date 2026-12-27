@@ -10,6 +10,22 @@ Item {
     property int firstLine: 1
     signal done()
 
+    // Where what is picked is made. It is in view, unless one is typing.
+    readonly property int marked: backend.properties.line || 0
+    onMarkedChanged: if (visible && !area.activeFocus) look()
+    function look() {
+        if (marked < 1)
+            return
+        const at = rectOf(marked, 0).y
+        if (at - 12 < flick.contentY || at + 3 * metrics.height > flick.contentY + flick.height)
+            flick.contentY = Math.max(0, Math.min(flick.contentHeight - flick.height, at - flick.height / 3))
+    }
+    // The cursor goes there, too, when typing begins.
+    function meet() {
+        if (marked > 0 && backend.lineOf(area.cursorPosition) !== marked)
+            area.cursorPosition = backend.positionOfLine(marked)
+    }
+
     function showLine(line) {
         area.cursorPosition = backend.positionOfLine(line)
         area.forceActiveFocus()
@@ -25,7 +41,7 @@ Item {
 
     Component.onCompleted: backend.attach(area.textDocument)
     // It opens at the start of the lines, wherever one was typing in them.
-    onVisibleChanged: if (visible) Qt.callLater(() => { flick.contentX = 0 })
+    onVisibleChanged: if (visible) Qt.callLater(() => { flick.contentX = 0; pane.look() })
 
     FontMetrics { id: metrics; font: area.font }
 
@@ -49,6 +65,19 @@ Item {
                 font: area.font
                 color: line === backend.problemLine ? theme.colors.red : theme.secondary
             }
+        }
+    }
+
+    // The line that makes what is picked.
+    Item {
+        anchors.fill: flick
+        clip: true
+        Rectangle {
+            visible: pane.marked > 0
+            width: parent.width
+            y: visible ? pane.rectOf(pane.marked, [area.contentHeight, area.length]).y - flick.contentY : 0
+            height: metrics.height
+            color: Qt.alpha(theme.foreground, 0.08)
         }
     }
 
@@ -103,7 +132,7 @@ Item {
             rightPadding: 24
             topPadding: 12
             bottomPadding: 4
-            background: Rectangle { color: "transparent" }
+            background: Item {}
             onCursorRectangleChanged: if (activeFocus) flick.reveal()
 
             Keys.onPressed: event => {

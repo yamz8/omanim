@@ -200,6 +200,14 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         // With the text half-typed, the scene on screen is an older one.
         if (!m_problem.message.isEmpty())
             return;
+        // Nothing is made anew under someone who types.
+        if (m_typing) {
+            if (!m_draft.isEmpty())
+                m_world = Scene::read(m_draft, m_scene.name, m_scene.which).at(m_time);
+            m_late = true;
+            emit stageChanged();
+            return;
+        }
         // An equation of many letters takes longer to write.
         const Scene before = std::exchange(m_scene, Scene::read(m_source, m_wantedScene, m_scene.which));
         m_time = sameMoment(before, m_time);
@@ -318,7 +326,7 @@ void Backend::read() {
         m_selectedStep = -1;
     m_selection.removeIf([this](const QString &name) { return !m_scene.definition(name); });
     m_time = std::min(m_time, m_scene.duration);
-    m_anew = false;
+    m_anew = m_typing = m_late = false;
     emit sceneChanged();
     refreshWorld();
     emit selectionChanged();
@@ -333,6 +341,7 @@ double Backend::sameMoment(const Scene &before, double time) const {
 }
 
 void Backend::refreshWorld() {
+    m_draft.clear();
     m_world = m_scene.at(m_time);
     emit stageChanged();
 }
@@ -636,6 +645,13 @@ int Backend::held() const {
 }
 
 bool Backend::apply(const Edit &edit, bool follows) {
+    if (m_drafting) {
+        if (!edit.error.isEmpty() || edit.pieces.isEmpty())
+            return false;
+        m_draft = edit.applied(m_source);
+        m_world = Scene::read(m_draft, m_scene.name, m_scene.which).at(m_time);
+        return true;
+    }
     if (!edit.error.isEmpty()) {
         emit said(edit.error);
         return false;
@@ -781,7 +797,17 @@ void Backend::tie() {
     if (!editable())
         return;
     settle(m_selection);
-    const auto tie = editor().tieOf(m_selection, m_time);
+    auto tie = editor().tieOf(m_selection, m_time);
+    // A line and a graph mean the one point that is on it.
+    if (!tie && m_selection.size() == 2) {
+        QStringList dots;
+        const int graph = m_world.objects.value(m_selection[0]).kind == "plot" ? 0 : 1;
+        for (const QString &name : std::as_const(m_world.shown))
+            if (m_world.objects.value(name).kind == "Dot" && editor().graphUnder(name, m_time) == m_selection[graph])
+                dots << name;
+        if (dots.size() == 1)
+            tie = editor().tieOf({m_selection[1 - graph], dots[0]}, m_time);
+    }
     if (!tie)
         emit said(tr("Pick a line and a point on a graph, points on two graphs, or a line and two objects"));
     else if (apply(editor().tie(*tie, m_time)))
@@ -1036,6 +1062,10 @@ void Backend::endDrag() {
     setGuides({});
 }
 
+void Backend::dropDrag() {
+    m_dragging ? undo() : endDrag();
+}
+
 void Backend::align(const QString &where) {
     if (m_selection.size() < 2 || !editable())
         return;
@@ -1152,8 +1182,12 @@ void Backend::addNear(const QString &kind, QPointF at) {
     const double room = kind == "Dot" ? 0.1 : 1;
     const bool grid = isGrid(kind);
     const bool fits = std::abs(at.x()) < 64.0 / 9 - room && std::abs(at.y()) < 4 - room;
+    const auto words = [](const QString &each) { return each == "Text" || each == "MathTypst"; };
     const bool taken = std::any_of(m_world.shown.begin(), m_world.shown.end(), [&](const QString &name) {
         const Object object = m_world.objects.value(name);
+        // Words on words can't be read, however long they are.
+        if (words(kind) && words(object.kind))
+            return object.bounds().adjusted(-1.5, -0.4, 1.5, 0.4).contains(at);
         // What is a good deal larger still shows around it.
         const QRectF box = object.bounds();
         return !isGrid(object.kind) && object.kind != "plot" && std::max(box.width(), box.height()) < (kind == "Dot" ? 0.3 : 3.6)
@@ -1193,7 +1227,13 @@ void Backend::addInSpace(const QString &kind) {
         return true;
     };
     // Nearest to the middle first, above before below and right before left.
+    // Where nothing is free, a little aside of what is in the middle.
     QPointF best;
+    while (best.y() > -2.5 && std::any_of(m_world.shown.begin(), m_world.shown.end(), [&](const QString &name) {
+        const Object object = m_world.objects.value(name);
+        return object.kind != "NumberPlane" && QLineF(object.center(), best).length() < 0.3;
+    }))
+        best += QPointF(0.5, -0.5);
     double nearest = 1e9;
     for (double y = 3; y >= -3; y -= 0.5)
         for (double x = 6; x >= -6; x -= 0.5) {
@@ -1371,7 +1411,19 @@ bool Backend::setProperty(const QString &key, const QString &value) {
             emit said(tr("It can't be empty. Press Delete on the canvas to remove it."));
             return false;
         }
-        code = Py::quoted(value);
+        const auto fits = [this, &name] {
+            const QRectF box = m_world.objects.value(name).bounds();
+            return std::abs(box.left()) <= frameWidth / 2 && std::abs(box.right()) <= frameWidth / 2;
+        };
+        const bool fitted = fits();
+        if (!apply(editor().withFollowers(editor().setArgument(name, key, Py::quoted(value), m_time))))
+            return false;
+        // Longer now, it stays in the frame, if it has room there.
+        const QRectF box = m_world.objects.value(name).bounds();
+        const double room = frameWidth / 2 - 0.25 - box.width() / 2;
+        if (!m_drafting && !m_animating && fitted && !fits() && room > 0 && !m_world.updaters.contains(name))
+            moveTo({qMakePair(name, QPointF(std::clamp(box.center().x(), -room, room), box.center().y()))}, true);
+        return true;
     } else {
         // Typed with the user's decimal comma or a point.
         double number = typed(value);
@@ -1405,6 +1457,27 @@ bool Backend::setProperty(const QString &key, const QString &value) {
         code = Editor::number(number);
     }
     return apply(editor().withFollowers(editor().setArgument(name, key, code, m_time)));
+}
+
+void Backend::draft(const QString &key, const QString &value) {
+    if (key != "text" && key != "math_expression" && key != "function")
+        return;
+    // Half a word is no mistake to speak of.
+    const bool quiet = blockSignals(true);
+    m_drafting = m_typing = true;
+    setProperty(key, value);
+    m_drafting = false;
+    blockSignals(quiet);
+    if (!m_draft.isEmpty())
+        emit stageChanged();
+}
+
+void Backend::endDraft() {
+    m_typing = false;
+    if (std::exchange(m_late, false))
+        emit Equations::instance().changed();
+    else if (!m_draft.isEmpty())
+        refreshWorld();
 }
 
 void Backend::bringIn(const QString &name) {

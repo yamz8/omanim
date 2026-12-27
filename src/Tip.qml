@@ -7,6 +7,11 @@ ToolTip {
     // Beside its parent, on the side one reads towards, rather than under it.
     property bool beside: false
 
+    // Its words stay while it fades, when there are no more to say.
+    property string words
+    onTextChanged: if (text !== "") words = text
+    Component.onCompleted: words = text
+
     delay: 600
     margins: 6
     padding: 5
@@ -21,7 +26,7 @@ ToolTip {
         radius: Math.min(4, theme.radius)
     }
     contentItem: Text {
-        text: tip.text
+        text: tip.words
         color: theme.foreground
         font.pixelSize: theme.textSize
         horizontalAlignment: Text.AlignLeft

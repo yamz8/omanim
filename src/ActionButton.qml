@@ -43,7 +43,15 @@ AbstractButton {
         minimumPixelSize: 8
     }
     Loader {
-        active: button.hovered && button.hint !== ""
+        // Pressed, it needs no more telling.
+        property bool used: false
+        Connections {
+            target: button
+            function onPressed() { hinting.used = true }
+            function onHoveredChanged() { hinting.used = false }
+        }
+        id: hinting
+        active: button.hovered && !used && button.hint !== ""
         sourceComponent: Tip {
             parent: button
             visible: true

@@ -10,6 +10,8 @@ Item {
     signal reached()
     signal touched()
     signal sought()
+    // What the mouse holds, which can be let go of with nothing done.
+    readonly property var gesture: grip.pressed && grip.step >= 0 ? grip : carry.pressed && carry.carried ? carry : null
     // What was being typed is for what was picked till now, and may put a step
     // before the one meant here.
     function reach(step) {
@@ -206,6 +208,8 @@ Item {
         // Picks a step, or carries it elsewhere. As the grip, it outlives the
         // blocks, which every change makes anew.
         MouseArea {
+            id: carry
+            function drop() { step = -1; pane.dropAt = -1; pane.dropping = 0 }
             property int step: -1
             property bool code: false
             property real from: 0
@@ -275,6 +279,14 @@ Item {
         MouseArea {
             id: grip
             objectName: "grip"
+            property bool dropped: false
+            property real was: 0
+            function drop() {
+                const now = backend.timeline.find(each => each.step === step)
+                if (changed && !dropped && now && now.duration !== was)
+                    backend.undo()
+                dropped = true
+            }
             property int step: -1
             property real begin: 0
             property bool changed: false
@@ -315,17 +327,19 @@ Item {
                 step = pane.reach(step)
                 if (step < 0)
                     return
-                changed = false
+                changed = dropped = false
                 pane.touched()
                 backend.selectedStep = step
                 scale0 = pane.scale_
                 for (const each of backend.timeline)
-                    if (each.step === step)
+                    if (each.step === step) {
                         begin = each.begin
+                        was = each.duration
+                    }
             }
             property real scale0: 1
             onPositionChanged: mouse => {
-                if (!pressed || step < 0)
+                if (!pressed || step < 0 || dropped)
                     return
                 const seconds = Math.max(0.1, Math.round(((mouse.x - pane.inset) / scale0 - begin) * 10) / 10)
                 backend.setStepDuration(step, seconds, changed)

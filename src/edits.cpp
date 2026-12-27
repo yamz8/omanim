@@ -1128,7 +1128,11 @@ Edit Editor::resize(const QString &name, double across, double up, double time, 
     const Object wanted = outcome(last, name, time);
     Object got = outcome(edit, name, time);
     // Something gave it its size since.
-    if (std::abs(factor - 1) > 0.05 && alike(got, was) && alike(wanted, was))
+    const auto same = [](const Object &a, const Object &b) {
+        const QRectF one = a.bounds(), two = b.bounds();
+        return std::abs(one.width() - two.width()) < 0.001 + 0.01 * two.width() && std::abs(one.height() - two.height()) < 0.001 + 0.01 * two.height();
+    };
+    if (std::abs(factor - 1) > 0.05 && same(got, was) && same(wanted, was))
         return refuse(Texts::tr("%1 is made by code the canvas can't change").arg(name));
     if (!alike(got, wanted) && std::min(got.bounds().width(), got.bounds().height()) > 0.05) {
         edit = last;
@@ -1177,7 +1181,10 @@ Edit Editor::resized(const QString &name, double across, double up, double time,
         const Node *node = constructorArgument(*root, key);
         if (!node || node->kind != Node::Number)
             continue;
-        const double value = key == "font_size" ? std::max(1.0, std::round(node->number * factor))
+        // The smallest text still goes a whole size up or down.
+        const double least = std::abs(factor - 1) > 0.05 ? node->number + (factor > 1 ? 1 : -1) : node->number;
+        const double sized = std::round(node->number * factor);
+        const double value = key == "font_size" ? std::max(1.0, sized == node->number ? std::round(least) : sized)
             : std::max(0.02, node->number * (turned || keys.size() < 2 ? factor : key == "width" || key == "x_length" ? across : up));
                 // Two decimals are too few for a small dot.
         const QString brief = number(value);
@@ -1354,6 +1361,15 @@ Edit Editor::turned(const QString &name, double by, double time, bool animate) c
     if (animate)
         return animated(name, "rotate", text(before.value_or(0) + by), time);
     Edit edit;
+    // A line is where its ends are, and keeps them to be dragged by.
+    if (const auto ends = lineEnds(name, time)) {
+        const Node *root = chainRoot(*all[0].chain), *a = constructorArgument(*root, "start"), *b = constructorArgument(*root, "end");
+        const QPointF middle = (ends->first + ends->second) / 2;
+        const QTransform around = QTransform().translate(middle.x(), middle.y()).rotate(by).translate(-middle.x(), -middle.y());
+        const auto place = [](QPointF at) { return '[' + exactly(at.x(), 1) + ", " + exactly(at.y(), 1) + ", 0]"; };
+        edit.pieces = {{a->start, a->end - a->start, place(around.map(ends->first))}, {b->start, b->end - b->start, place(around.map(ends->second))}};
+        return edit;
+    }
     if (before) {
         const Node *old = call->positional()[0];
         edit.pieces = {{old->start, old->end - old->start, text(*before + by)}};

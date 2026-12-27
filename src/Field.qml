@@ -17,7 +17,15 @@ GridLayout {
     // What the value belongs to. Typed for one, it isn't meant for the next.
     property string subject: ""
     signal done()
+    // What stands there while it is being typed, and that it no longer is.
+    signal typed(string text)
+    signal quitted()
+    readonly property bool typing: input.activeFocus
+    readonly property int cursor: input.cursorPosition
 
+    // Takes what was typed so far, to go on typing.
+    function take() { input.take() }
+    function goOn(cursor) { input.forceActiveFocus(); input.cursorPosition = Math.min(cursor, input.length) }
     function edit() { input.forceActiveFocus(); input.selectAll() }
 
     columns: wide ? 1 : 2
@@ -64,17 +72,22 @@ GridLayout {
         property string meant: ""
         // The value may be the same again, rounded: bind to it anew.
         function restore() { refused = ""; text = Qt.binding(() => field.value) }
-        function finish() {
-            const done = field.done
+        function take() {
             if (text !== field.value && field.editable && field.commit(text) === false) {
                 refused = text
-                return
+                return false
             }
             // The change may have made the fields anew, without this one.
             if (typeof restore === "function")
                 restore()
-            done()
+            return true
         }
+        function finish() {
+            const done = field.done
+            if (take())
+                done()
+        }
+        onTextEdited: field.typed(text)
         // Left behind, it goes back to what it is.
         onActiveFocusChanged: {
             // Losing it on the way out, with its commit done, is nothing.
@@ -84,11 +97,12 @@ GridLayout {
                 meant = field.subject
                 return
             }
-            const typed = text, again = refused
+            const typed = text, again = refused, quitted = field.quitted
             restore()
             cursorPosition = 0
             if (typed !== field.value && typed !== again && field.editable && meant === field.subject)
                 field.commit(typed)
+            quitted()
         }
         Keys.onReturnPressed: finish()
         Keys.onEnterPressed: finish()

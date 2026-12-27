@@ -136,6 +136,8 @@ public:
     Q_INVOKABLE void dragCorner(double across, double up);
     Q_INVOKABLE void dragLineEnd(bool end, QPointF to, double reach);
     Q_INVOKABLE void endDrag();
+    // Back to how it was before the drag, still picked.
+    Q_INVOKABLE void dropDrag();
     // One after another they are one change to undo.
     Q_INVOKABLE void nudge(double x, double y);
     // The next animated change is a move of its own.
@@ -148,6 +150,9 @@ public:
     Q_INVOKABLE void turn(double degrees);
     Q_INVOKABLE void paint(const QString &color);
     Q_INVOKABLE bool setProperty(const QString &key, const QString &value);
+    // Shows what is being typed, as far as it can be read, before it counts.
+    Q_INVOKABLE void draft(const QString &key, const QString &value);
+    Q_INVOKABLE void endDraft();
     Q_INVOKABLE void bringIn(const QString &name);
     // They fade out at the playhead.
     Q_INVOKABLE void takeAway();
@@ -263,6 +268,13 @@ private:
     QList<QPair<QString, QPainterPath>> m_paths;
     QHash<QString, QList<QPointF>> m_landmarks;
     QString m_along;
+    // Changes are only shown, not written, while m_drafting. m_draft is the
+    // text with the last one, while someone types it.
+    bool m_drafting = false;
+    bool m_typing = false;
+    // An equation was drawn meanwhile.
+    bool m_late = false;
+    QString m_draft;
     bool m_dragging = false;
     bool m_anew = false;
     // The text's revision after the last nudge, and what it moved.

@@ -57,7 +57,10 @@ ApplicationWindow {
     // dialog while one is open.
     readonly property bool typing: activeFocusItem !== null && activeFocusItem.cursorPosition !== undefined
     readonly property bool asking: help.opened || leave.opened || conflict.opened || exporter.opened || setup.opened || failure.opened
-    readonly property bool keys: !typing && !asking
+    // Nor does a key do anything to what the mouse is dragging, but let go.
+    property var held: null
+    readonly property var gesture: held || strip.gesture
+    readonly property bool keys: !typing && !asking && gesture === null
 
     readonly property var tools: [
         { key: "1", kind: "Circle", name: qsTr("Circle") },
@@ -97,15 +100,17 @@ ApplicationWindow {
     // What is being typed in a field counts from here on. The code always does,
     // and whoever types there goes on typing.
     function settled() {
-        if (!code.code.activeFocus)
+        if (!code.code.activeFocus && !inspector.settle())
             home()
     }
     // Shown to be read, the keys go on doing what they do, and the same one
     // hides it again. Return or a click begins typing there.
     function toggleCode(typing) {
         showCode = !showCode
-        if (showCode && typing)
+        if (showCode && typing) {
+            code.meet()
             code.code.forceActiveFocus()
+        }
         else
             home()
     }
@@ -123,10 +128,25 @@ ApplicationWindow {
             film.item.seek(backend.time)
     }
     function preview() {
-        if (!backend.manim.installed)
+        if (!backend.manim.installed) {
             setup.open()
-        else
+        } else if (waiting !== "") {
+            show(waiting)
+        } else if (!backend.manim.running) {
+            busy = false
             backend.preview()
+        }
+    }
+    // A film that came while one was at work on something else.
+    property bool busy: false
+    property string waiting: ""
+    function show(path) {
+        waiting = ""
+        if (backend.playing)
+            backend.togglePlaying()
+        film.active = true
+        film.item.start("file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F"))
+        showFilm = true
     }
     function wantsExport() {
         if (!backend.manim.installed)
@@ -164,8 +184,8 @@ ApplicationWindow {
         target: backend
         function onSaid(message) { toast.show(message) }
         // What it said no to is put right, and the film is of an older scene.
-        function onSceneChanged() { toast.opacity = 0; win.closeFilm() }
-        function onOpened() { backend.showWork() }
+        function onSceneChanged() { toast.opacity = 0; win.busy = true; win.closeFilm() }
+        function onOpened() { win.waiting = ""; backend.showWork() }
         function onSaved() { win.goOn() }
         function onSaveDismissed() { win.afterwards = null }
         function onFileChanged() { if (backend.conflict && !conflict.opened) conflict.open() }
@@ -173,11 +193,10 @@ ApplicationWindow {
     Connections {
         target: backend.manim
         function onPreviewReady(path) {
-            if (backend.playing)
-                backend.togglePlaying()
-            film.active = true
-            film.item.start("file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F"))
-            win.showFilm = true
+            if (win.busy || win.typing || win.gesture)
+                win.waiting = path
+            else
+                win.show(path)
         }
         function onFailed() { failure.open() }
         function onChanged() { if (backend.manim.installed && setup.opened) setup.close() }
@@ -225,7 +244,7 @@ ApplicationWindow {
     Shortcut { sequence: "]"; enabled: win.keys; onActivated: backend.moveStep(1) }
     Shortcut { sequence: "J"; enabled: win.keys; onActivated: backend.joinPrevious() }
     Shortcut { sequence: "Home"; enabled: win.keys; onActivated: win.go(() => backend.time = 0) }
-    Shortcut { sequence: "End"; enabled: win.keys; onActivated: win.go(() => backend.time = backend.duration) }
+    Shortcut { sequence: "End"; enabled: win.keys; onActivated: { if (win.showFilm) film.item.pause(); win.go(() => backend.time = backend.duration) } }
     Shortcut { sequence: "PgUp"; enabled: win.keys; onActivated: win.go(() => backend.jump(-1)) }
     Shortcut { sequence: "PgDown"; enabled: win.keys; onActivated: win.go(() => backend.jump(1)) }
     // With an object selected the arrows move it; otherwise they step in time.
@@ -247,9 +266,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+D"; enabled: win.keys; onActivated: backend.duplicate() }
     Shortcut {
         sequence: "Escape"
-        enabled: win.keys
+        enabled: win.keys || (win.gesture !== null && !win.asking)
         onActivated: {
-            if (win.showFilm)
+            if (win.gesture)
+                win.gesture.drop()
+            else if (win.showFilm)
                 win.closeFilm()
             else if (backend.manim.running)
                 backend.manim.cancel()
@@ -257,7 +278,7 @@ ApplicationWindow {
                 backend.selected = ""
         }
     }
-    Shortcut { sequences: [StandardKey.Undo]; enabled: !win.asking; onActivated: backend.undo() }
+    Shortcut { sequences: [StandardKey.Undo]; enabled: !win.asking; onActivated: win.gesture ? win.gesture.drop() : backend.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: !win.asking; onActivated: backend.redo() }
     Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: { win.settled(); backend.save() } }
     Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: { win.settled(); backend.saveAs() } }
@@ -438,11 +459,17 @@ ApplicationWindow {
                             property bool moved: false
                             // It alone was picked already, by an earlier click.
                             property bool again: false
+                            property bool dropped: false
+                            function drop() {
+                                dropped = true
+                                held === "" ? backend.selected = "" : backend.dropDrag()
+                            }
                             property double tapped: 0
-                            readonly property bool banding: pressed && moved && held === ""
+                            readonly property bool banding: pressed && moved && !dropped && held === ""
                             onPressed: mouse => {
                                 stage.forceActiveFocus()
-                                moved = false
+                                win.held = hand
+                                moved = dropped = false
                                 pressedAt = now = Qt.point(mouse.x, mouse.y)
                                 // A drag takes what is picked, even from under
                                 // a line that crosses it.
@@ -458,6 +485,8 @@ ApplicationWindow {
                                     backend.beginDrag()
                             }
                             onPositionChanged: mouse => {
+                                if (dropped)
+                                    return
                                 // A click that trembles isn't a drag.
                                 if (!moved && Math.hypot(mouse.x - pressedAt.x, mouse.y - pressedAt.y) < 4)
                                     return
@@ -470,14 +499,15 @@ ApplicationWindow {
                                     backend.dragBy(Qt.point(to.x - from.x, to.y - from.y), stage.reach(mouse.modifiers))
                             }
                             onReleased: mouse => {
+                                win.held = null
                                 backend.endDrag()
                                 // A plain click picks the one on top, alone,
                                 // and another click the one under it.
-                                if (!moved && held !== "" && !(mouse.modifiers & Qt.ShiftModifier))
+                                if (!moved && !dropped && held !== "" && !(mouse.modifiers & Qt.ShiftModifier))
                                     backend.selected = again ? stage.nextAt(pressedAt) : stage.objectAt(pressedAt)
                                 held = ""
                             }
-                            onCanceled: { backend.endDrag(); held = "" }
+                            onCanceled: { win.held = null; backend.endDrag(); held = "" }
                             onDoubleClicked: if (backend.selected !== "") inspector.editText()
                             id: hand
                         }
@@ -602,6 +632,8 @@ ApplicationWindow {
                         width: stage.frame.width
                         height: stage.frame.height
                         source: "PreviewPlayer.qml"
+                        // A hand reaching for what is in the film is told what it is.
+                        HoverHandler { onPointChanged: if (win.showFilm) reading.restart() }
                     }
                     // The playhead goes along with the film.
                     Connections {
@@ -616,6 +648,7 @@ ApplicationWindow {
                         readonly property string text: backend.manim.running
                             ? qsTr("Manim is rendering, %1%").arg(Math.min(99, Math.floor(backend.manim.progress * 100)).toLocaleString(Qt.locale(translator.language), "f", 0))
                             : win.showFilm ? qsTr("Manim's preview. Escape goes back.")
+                            : win.waiting !== "" ? qsTr("The preview is ready. R shows it.")
                             : backend.problem !== "" ? (backend.problemLine > 0 ? qsTr("Line %1: %2").arg(backend.problemLine).arg(backend.problem) : backend.problem)
                             : backend.codeSteps > 0 ? qsTr("%Ln steps only show in Manim's preview", "", backend.codeSteps) : ""
                         visible: text !== "" && opacity > 0
@@ -623,7 +656,7 @@ ApplicationWindow {
                         readonly property int unseen: backend.codeSteps
                         onUnseenChanged: reading.restart()
                         Component.onCompleted: reading.restart()
-                        opacity: (win.showFilm || backend.problem === "") && !backend.manim.running && !reading.running ? 0 : 1
+                        opacity: (win.showFilm || (backend.problem === "" && win.waiting === "")) && !backend.manim.running && !reading.running ? 0 : 1
                         Behavior on opacity { NumberAnimation { duration: 300 } }
                         Timer { id: reading; interval: 4000 }
                         Connections { target: win; function onShowFilmChanged() { if (win.showFilm) reading.restart() } }
@@ -769,6 +802,7 @@ ApplicationWindow {
                         }
                     }
                     TimelinePane {
+                        id: strip
                         objectName: "timeline"
                         onReached: win.home()
                         onTouched: win.closeFilm()
@@ -802,10 +836,13 @@ ApplicationWindow {
             anchors.margins: -5
             cursorShape: handle.shape
             preventStealing: true
-            onPressed: { stage.forceActiveFocus(); backend.beginDrag(); handle.held() }
-            onPositionChanged: mouse => handle.moved(mapToItem(stage, mouse.x, mouse.y), mouse.modifiers)
-            onReleased: backend.endDrag()
-            onCanceled: backend.endDrag()
+            id: grab
+            property bool dropped: false
+            function drop() { dropped = true; backend.dropDrag() }
+            onPressed: { stage.forceActiveFocus(); dropped = false; win.held = grab; backend.beginDrag(); handle.held() }
+            onPositionChanged: mouse => { if (!dropped) handle.moved(mapToItem(stage, mouse.x, mouse.y), mouse.modifiers) }
+            onReleased: { win.held = null; backend.endDrag() }
+            onCanceled: { win.held = null; backend.endDrag() }
         }
     }
 

@@ -35,6 +35,21 @@ Item {
         ["TEAL", "#5CD0B3"], ["BLUE", "#58C4DD"], ["DARK_BLUE", "#236B8E"], ["PURPLE", "#9A72AC"], ["PINK", "#D147BD"], ["BLACK", "#000000"]
     ]
 
+    // What is typed in a field counts from here on, and one goes on typing in
+    // it, though the change may have made it anew.
+    function settle() {
+        const all = () => [...Array(fields.count).keys()].map(i => fields.itemAt(i))
+            .concat([places.itemAt(0), places.itemAt(1), seconds]).filter(each => each !== null)
+        const field = all().find(each => each.typing)
+        if (!field)
+            return false
+        const name = field.objectName, cursor = field.cursor
+        field.take()
+        const same = all().find(each => each.objectName === name)
+        if (same && !same.typing)
+            same.goOn(cursor)
+        return true
+    }
     function editText() {
         for (let i = 0; i < fields.count; ++i)
             if (fields.itemAt(i) && fields.itemAt(i).modelData.text) {
@@ -130,12 +145,15 @@ Item {
                         wide: modelData.text
                         editable: modelData.plain
                         commit: text => backend.setProperty(modelData.key, text)
+                        onTyped: text => backend.draft(modelData.key, text)
+                        onQuitted: backend.endDraft()
                         subject: inspector.what.name || ""
                         onDone: inspector.done()
                     }
                 }
                 // Where its middle is, in the frame's units.
                 Repeater {
+                    id: places
                     model: ["x", "y"]
                     delegate: Field {
                         required property string modelData
@@ -328,6 +346,7 @@ Item {
                 text: qsTr("The canvas can't show all of this step. Preview it with Manim to see it.")
             }
             Field {
+                id: seconds
                 visible: inspector.type === "play" || inspector.type === "wait"
                 objectName: "stepDuration"
                 subject: backend.selectedStep
@@ -337,8 +356,10 @@ Item {
                 value: visible ? Number(inspector.what.duration.toFixed(2)).toString() : ""
                 commit: text => {
                     const seconds = backend.typed(text)
-                    if (!(seconds > 0))
+                    if (!(seconds > 0)) {
+                        backend.said(qsTr("%1 isn't a duration").arg(text))
                         return false
+                    }
                     backend.setStepDuration(backend.selectedStep, seconds, false)
                 }
                 onDone: inspector.done()

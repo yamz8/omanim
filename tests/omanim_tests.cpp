@@ -872,6 +872,121 @@ private slots:
         QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
     }
 
+    void windowGoesOnTypingAfterASave() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        const QString path = opened.dir.path() + "/t.py";
+        QVERIFY(write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        t = Text(\"a\")\n        self.add(t)\n        self.wait(2)\n"));
+        backend.open(path);
+        backend.select("t");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->activeFocusItem() && window->activeFocusItem()->property("cursorPosition").isValid());
+        const auto wide = [&] { return backend.world().objects.value("t").bounds().width(); };
+        const double before = wide();
+        for (const char key : QByteArray("one"))
+            QTest::keyClick(window, key);
+        // It is seen while it is typed, and written only when it counts.
+        QVERIFY(wide() > before * 1.5);
+        QVERIFY(backend.source().contains("\"a\""));
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(backend.source().contains("\"one\""));
+        QVERIFY(!backend.dirty());
+        for (const char key : QByteArray("5t"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QVERIFY2(backend.source().contains("\"one5t\""), qPrintable(backend.source()));
+        QCOMPARE(backend.world().shown.size(), 1);
+        // Given up, the canvas shows what is written again.
+        const double meant = wide();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, 'x');
+        QVERIFY(wide() < meant);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(wide(), meant);
+        // So long that it would reach out of the frame, it is moved in.
+        backend.setProperty("x", "4.5");
+        backend.setProperty("text", "a much longer line of words");
+        QVERIFY(std::abs(backend.world().objects.value("t").bounds().right()) < 64.0 / 9);
+        backend.undo();
+        QVERIFY(backend.source().contains("\"one5t\""));
+        // A step's length, too, and what it says no to is explained.
+        backend.selectStep(2);
+        auto *seconds = item(item(window->contentItem(), "stepDuration"), "input");
+        QVERIFY(seconds);
+        QTRY_VERIFY(seconds->isVisible());
+        QTest::mouseClick(window, Qt::LeftButton, {}, seconds->mapToScene({20, 12}).toPoint());
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QSignalSpy said(&backend, &Backend::said);
+        for (const char key : QByteArray("-5"))
+            QTest::keyClick(window, key);
+        QTest::keyClick(window, Qt::Key_Return);
+        QCOMPARE(said.size(), 1);
+        QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
+        QTest::keyClick(window, '3');
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QCOMPARE(backend.duration(), 3.0);
+        QVERIFY(seconds->hasActiveFocus());
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
+    void windowLetsGoOnEscape() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        const QString path = opened.dir.path() + "/d.py";
+        QVERIFY(write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        s = Square()\n        self.add(s)\n        self.wait(2)\n"));
+        backend.open(path);
+        const QString before = backend.source();
+        const auto drag = [&](QPoint from, QPoint to) {
+            QTest::mousePress(window, Qt::LeftButton, {}, from);
+            QTest::mouseMove(window, (from + to) / 2);
+            QTest::mouseMove(window, to);
+        };
+        const QPoint at = opened.at(0, 0), to = opened.at(2.2, 1.3);
+        drag(at, to);
+        QVERIFY(backend.source() != before);
+        // What the hand holds isn't deleted under it.
+        QTest::keyClick(window, Qt::Key_Delete);
+        QVERIFY(backend.source().contains("Square"));
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.source(), before);
+        QCOMPARE(backend.selected(), "s");
+        QTest::mouseMove(window, to + QPoint(30, 30));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, to + QPoint(30, 30));
+        QCOMPARE(backend.source(), before);
+        QCOMPARE(backend.selected(), "s");
+        // So with a corner, by the key that undoes.
+        auto *corner = item(window->contentItem(), "corner11");
+        QVERIFY(corner && corner->isVisible());
+        const QPoint held = corner->mapToScene({6, 6}).toPoint();
+        drag(held, held + QPoint(40, 40));
+        QVERIFY(backend.source() != before);
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.source(), before);
+        QTest::mouseMove(window, held + QPoint(60, 60));
+        QTest::mouseRelease(window, Qt::LeftButton, {}, held + QPoint(60, 60));
+        QCOMPARE(backend.source(), before);
+        // And a step's edge.
+        auto *grip = item(window->contentItem(), "grip");
+        QVERIFY(grip);
+        auto *playhead = item(window->contentItem(), "playhead");
+        backend.setTime(2);
+        const QPoint edge(playhead->mapToScene({1, 0}).toPoint().x() - 3, grip->mapToScene({0, 20}).toPoint().y());
+        drag(edge, edge + QPoint(80, 0));
+        QVERIFY(backend.duration() > 2);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QCOMPARE(backend.duration(), 2.0);
+        QTest::mouseRelease(window, Qt::LeftButton, {}, edge + QPoint(80, 0));
+        QCOMPARE(backend.source(), before);
+        // The keys work again.
+        QTest::keyClick(window, Qt::Key_8);
+        QVERIFY(backend.source().contains("Dot"));
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
     void windowKeepsThingsTogether() {
         Opened opened;
         QVERIFY(opened.stage);

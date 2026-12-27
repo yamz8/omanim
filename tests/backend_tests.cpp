@@ -242,6 +242,63 @@ private slots:
         QVERIFY(app.backend.world().objects.isEmpty());
     }
 
+    void resizesTurnedWords() {
+        for (const char *made : {"Text(\"some words\")", "MathTypst(\"x^2\")", "Text(\"tiny\", font_size=4)"}) {
+            App app;
+            start(app, QByteArray("t = ") + made + ".rotate(-15 * DEGREES)\nself.play(Write(t))");
+            app.backend.setTime(app.backend.duration());
+            app.backend.select("t");
+            QSignalSpy said(&app.backend, &Backend::said);
+            const double before = app.backend.world().objects.value("t").bounds().width();
+            app.backend.resize(1.1);
+            QVERIFY2(said.isEmpty(), made);
+            QVERIFY2(app.backend.world().objects.value("t").bounds().width() > before * 1.03, qPrintable(app.backend.source()));
+            app.backend.resize(1 / 1.1);
+            QVERIFY2(said.isEmpty(), made);
+        }
+    }
+
+    void turnsALineByItsEnds() {
+        App app;
+        start(app, "l = Line(start=[-1, 0, 0], end=[1, 0, 0])\nself.add(l)\nself.wait(1)");
+        app.backend.select("l");
+        app.backend.turn(90);
+        QVERIFY2(app.backend.source().contains("start=[0, -1, 0], end=[0, 1, 0]"), qPrintable(app.backend.source()));
+        QCOMPARE(app.backend.properties().value("ends").toList().size(), 2);
+        for (int i = 0; i < 24; ++i)
+            app.backend.turn(15);
+        const QRectF box = app.backend.world().objects.value("l").bounds();
+        QVERIFY(std::abs(box.height() - 2) < 0.02 && box.width() < 0.02);
+    }
+
+    void addsWhereItCanBeSeen() {
+        App app;
+        start(app, "t = Text(\"a sentence as long as this\")\nself.add(t)\nself.wait(1)");
+        app.backend.addNear("MathTypst", {0, 0});
+        const auto box = [&](const QString &name) { return app.backend.world().objects.value(name).bounds(); };
+        QVERIFY2(!box(app.backend.selected()).intersects(box("t")), qPrintable(app.backend.source()));
+        // However many there are, none hides another.
+        QList<QPointF> at;
+        for (int i = 0; i < 14; ++i) {
+            app.backend.addInSpace("Circle");
+            const QPointF middle = app.backend.world().objects.value(app.backend.selected()).center();
+            for (const QPointF &each : std::as_const(at))
+                QVERIFY2(QLineF(each, middle).length() > 0.2, qPrintable(QString::number(i)));
+            at << middle;
+        }
+    }
+
+    void tiesALineToAGraphByItsPoint() {
+        App app;
+        start(app, "axes = Axes()\ngraph = axes.plot(lambda x: x ** 2 / 4)\nline = Line(start=[-1, 0, 0], end=[1, 0, 0])\n"
+                   "dot = Dot(axes.i2gp(2, graph))\nself.add(axes, graph, line, dot)\nself.wait(1)");
+        app.backend.select("line");
+        app.backend.toggle("graph");
+        const QString before = app.backend.source();
+        app.backend.tie();
+        QVERIFY2(app.backend.source() != before && app.backend.world().updaters.contains("line"), qPrintable(app.backend.source()));
+    }
+
     void movesOneEndOfALine() {
         App app;
         app.backend.addObject("Line", {0, 0});
@@ -253,7 +310,12 @@ private slots:
         app.backend.undo();
         QVERIFY(app.backend.source().contains("end=[1, 0, 0]"));
         app.backend.turn(15);
-        QVERIFY(!app.backend.properties().contains("ends"));
+        // Turned, it can still be taken by its ends.
+        QVERIFY(app.backend.properties().contains("ends"));
+        app.backend.beginDrag();
+        app.backend.dragLineEnd(true, {2, 2}, 0.1);
+        app.backend.endDrag();
+        QVERIFY2(app.backend.source().contains("end=[2, 2, 0]"), qPrintable(app.backend.source()));
     }
 
     void playsToTheEnd() {
