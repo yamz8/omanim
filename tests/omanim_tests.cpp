@@ -946,6 +946,84 @@ private slots:
         QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
     }
 
+    void windowChecksPendingEditsBeforeLeaving() {
+        Opened app;
+        QVERIFY(app.stage);
+        auto *window = app.window;
+        auto *leave = window->findChild<QObject *>("leave");
+        QVERIFY(leave);
+        const QString path = app.dir.filePath("label.py");
+        QVERIFY(write(path, "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        t = Text(\"a\")\n        self.add(t)\n"));
+        app.backend.open(path);
+        app.backend.select("t");
+        for (auto key : {Qt::Key_N, Qt::Key_O, Qt::Key_Q, Qt::Key_Close}) {
+            QTest::keyClick(window, Qt::Key_Return);
+            QTRY_VERIFY(window->property("typing").toBool());
+            type(window, "pending");
+            QVERIFY(!app.backend.dirty());
+            if (key == Qt::Key_Close)
+                window->close();
+            else
+                QTest::keyClick(window, key, Qt::ControlModifier);
+            QVERIFY(window->isVisible());
+            QCOMPARE(app.picker.opens, 0);
+            QVERIFY(app.backend.source().contains("\"pending\""));
+            QTRY_VERIFY(leave->property("opened").toBool());
+            QTest::keyClick(window, Qt::Key_Escape);
+            QVERIFY(app.backend.dirty());
+            // A save during the exit animation must not resume the cancelled action.
+            app.backend.save();
+            QTRY_VERIFY(!leave->property("visible").toBool());
+            QCOMPARE(app.picker.opens, 0);
+            QCOMPARE(app.backend.fileName(), QString("label.py"));
+            QVERIFY(window->isVisible());
+            app.backend.undo();
+            app.backend.save();
+            QVERIFY(!app.backend.dirty());
+        }
+
+        // Invalid input stays available to correct, even across a close request.
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->property("typing").toBool());
+        QTest::keyClick(window, Qt::Key_Backspace);
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier | Qt::ShiftModifier);
+        QCOMPARE(app.picker.saves, 0);
+        window->close();
+        QVERIFY(window->isVisible());
+        QVERIFY(window->property("typing").toBool());
+        type(window, "corrected");
+        QTest::keyClick(window, Qt::Key_S, Qt::ControlModifier);
+        QVERIFY(app.backend.source().contains("\"corrected\""));
+        QVERIFY(!app.backend.dirty());
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
+    void windowChecksPendingEditsBeforeReloading() {
+        Opened app;
+        QVERIFY(app.stage);
+        auto *window = app.window;
+        auto *conflict = window->findChild<QObject *>("conflict");
+        QVERIFY(conflict);
+        const QString path = app.dir.filePath("label.py");
+        const QByteArray original = "from manim import *\n\n\nclass S(Scene):\n    def construct(self):\n        t = Text(\"a\")\n        self.add(t)\n";
+        QVERIFY(write(path, original));
+        app.backend.open(path);
+        app.backend.select("t");
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(window->property("typing").toBool());
+        type(window, "pending");
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(write(path, original + "# elsewhere\n"));
+        QTRY_VERIFY(conflict->property("opened").toBool());
+        QVERIFY(app.backend.source().contains("\"pending\""));
+        QVERIFY(app.backend.dirty());
+        // The other editor put the original back, so there is no choice to make.
+        QVERIFY(write(path, original));
+        QTRY_VERIFY(!conflict->property("visible").toBool());
+        QVERIFY(app.backend.source().contains("\"pending\""));
+        QVERIFY2(app.warnings.isEmpty(), qPrintable(app.warnings.join('\n')));
+    }
+
     void windowLetsGoOnEscape() {
         Opened opened;
         QVERIFY(opened.stage);

@@ -24,7 +24,7 @@ GridLayout {
     readonly property int cursor: input.cursorPosition
 
     // Takes what was typed so far, to go on typing.
-    function take() { input.take() }
+    function take() { return input.take() }
     function goOn(cursor) { input.forceActiveFocus(); input.cursorPosition = Math.min(cursor, input.length) }
     function edit() { input.forceActiveFocus(); input.selectAll() }
 

@@ -116,14 +116,74 @@ private slots:
         app.backend.addWait();
         const QByteArray theirs = demo + "        self.wait(9)\n";
         QVERIFY(write(path, theirs));
+        QSignalSpy dismissed(&app.backend, &Backend::saveDismissed);
         app.backend.save();
         QVERIFY(app.backend.conflict());
         QCOMPARE(read(path), theirs);
+        QCOMPARE(dismissed.size(), 1);
+        // Saving after "Decide later" offers the choice again.
+        QSignalSpy changed(&app.backend, &Backend::fileChanged);
         app.backend.save();
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(dismissed.size(), 2);
         QCOMPARE(read(path), theirs);
         app.backend.keepMine();
         app.backend.save();
         QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void refusesToOverwriteAnOversizedReplacement() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray replacement((4 << 20) + 1, 'x');
+        QVERIFY(write(path, replacement));
+        QSignalSpy dismissed(&app.backend, &Backend::saveDismissed);
+        app.backend.save();
+        QCOMPARE(read(path), replacement);
+        QVERIFY(app.backend.dirty());
+        QCOMPARE(dismissed.size(), 1);
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void rejectsInvalidTextOnReloadAndSave() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        const QByteArray replacement = "# caf\xe9\n";
+        QVERIFY(write(path, replacement));
+        QTRY_VERIFY(!app.said.isEmpty());
+        QCOMPARE(app.backend.source().toUtf8(), demo);
+        app.backend.addWait();
+        const QString mine = app.backend.source();
+        app.backend.reload();
+        QCOMPARE(app.backend.source(), mine);
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), replacement);
+        QVERIFY(app.backend.dirty());
+    }
+
+    void keepingAfterUndoStillHasWorkToSave() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, demo + "        self.wait(9)\n"));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), demo);
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), demo);
+        QVERIFY(!app.backend.dirty());
     }
 
     void refusesWhileTheTextIsBroken() {
@@ -515,6 +575,29 @@ private slots:
         QVERIFY(app.backend.source().contains("move_to([1, 0, 0])"));
         app.backend.undo();
         QVERIFY(!app.backend.canUndo());
+    }
+
+    void undoStopsAtTheLastSave() {
+        App app;
+        start(app, "a = Circle().move_to([0, 0, 0])\nself.add(a)");
+        app.backend.select("a");
+        app.backend.nudge(1, 0);
+        app.backend.save();
+        app.backend.nudge(1, 0);
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), read(app.backend.path()));
+        QVERIFY(!app.backend.dirty());
+
+        QTextCursor cursor(app.backend.findChild<QTextDocument *>());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText("# one");
+        app.backend.save();
+        cursor.insertText(" two");
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), read(app.backend.path()));
+        QVERIFY(!app.backend.dirty());
     }
 
     void dragsADotAlongACurve() {

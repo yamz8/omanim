@@ -42,9 +42,10 @@ Item {
             .concat([places.itemAt(0), places.itemAt(1), seconds]).filter(each => each !== null)
         const field = all().find(each => each.typing)
         if (!field)
-            return false
+            return true
         const name = field.objectName, cursor = field.cursor
-        field.take()
+        if (!field.take())
+            return false
         const same = all().find(each => each.objectName === name)
         if (same && !same.typing)
             same.goOn(cursor)

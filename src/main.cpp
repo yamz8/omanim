@@ -56,11 +56,6 @@ int main(int argc, char *argv[]) {
     Backend backend(&theme, &picker, &manim);
     qmlRegisterType<Stage>("Omanim", 1, 0, "Stage");
 
-    if (!arguments.isEmpty() && arguments[0] == "open")
-        arguments.removeFirst();
-    if (!arguments.isEmpty())
-        backend.open(arguments[0]);
-
     QQmlApplicationEngine engine;
     QObject::connect(&translator, &Translator::changed, &engine, &QQmlEngine::retranslate);
     engine.rootContext()->setContextProperty("translator", &translator);
@@ -69,6 +64,12 @@ int main(int argc, char *argv[]) {
     engine.load(QUrl("qrc:/Main.qml"));
     if (engine.rootObjects().isEmpty())
         return 1;
+
+    // The window must already be listening if the file can't be opened.
+    if (!arguments.isEmpty() && arguments[0] == "open")
+        arguments.removeFirst();
+    if (!arguments.isEmpty())
+        backend.open(arguments[0]);
 
     // `omarchy agent look app` runs the app offscreen with these set, to see
     // the window without a display: size it to OMARCHY_LOOK_SIZE when given,
@@ -82,7 +83,8 @@ int main(int argc, char *argv[]) {
         for (int i = 0; i < keys.size(); ++i) {
             QTimer::singleShot(800 + i * 300, &app, [&engine, key = QKeySequence(keys[i])] {
                 for (QObject *shortcut : engine.rootObjects().constFirst()->findChildren<QObject *>()) {
-                    if (qstrcmp(shortcut->metaObject()->className(), "QQuickShortcut") == 0
+                    // A delegate with its own QML properties is a subclass.
+                    if (shortcut->inherits("QQuickShortcut")
                         && shortcut->property("enabled").toBool()
                         && QKeySequence(shortcut->property("sequence").toString()) == key) {
                         QMetaObject::invokeMethod(shortcut, "activated");
