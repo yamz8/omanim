@@ -244,10 +244,28 @@ private slots:
         const QString text = scene("a = Circle()\nb = Square()\nself.play(Create(a), Create(b), run_time=2)\nself.play(FadeOut(a))\nself.wait(1)");
         const QString after = Editor(text, Scene::read(text)).removeObjects({"a"}).applied(text);
         QCOMPARE(after, scene("b = Square()\nself.play(Create(b), run_time=2)\nself.wait(1)"));
+        const QString spaced = scene("a = Circle()\nb = Square()\nself.add (a, b)\nself.play (FadeOut(a), FadeOut(b))");
+        QCOMPARE(Editor(spaced, Scene::read(spaced)).removeObjects({"a"}).applied(spaced),
+                 scene("b = Square()\nself.add (b)\nself.play (FadeOut(b))"));
         const QString used = scene("a = Circle()\nb = Square().next_to(a, UP)\nself.add(a, b)");
         QVERIFY(Editor(used, Scene::read(used)).removeObjects({"a"}).error.contains("line 7"));
         const QString only = scene("a = Circle()");
         QCOMPARE(Editor(only, Scene::read(only)).removeObjects({"a"}).applied(only), scene("pass"));
+    }
+
+    void keepsOtherObjectsWithTheSameName() {
+        const QString text = scene("d = Dot()\nshape = Circle()\nself.play(Create(shape), FadeIn(d))\nself.play(FadeOut(shape))\n"
+                                   "shape = Square()\nself.play(Create(shape))");
+        const Scene before = Scene::read(text);
+        const Editor editor(text, before);
+        const Edit first = editor.removeObjects({"shape"}, 1);
+        QVERIFY(first.error.contains("line 10"));
+        QCOMPARE(first.applied(text), text);
+        // Refuse the entire selection, even if some names are unambiguous.
+        const Edit last = editor.removeObjects({"d", "shape"}, 3);
+        QVERIFY(last.error.contains("line 7"));
+        QCOMPARE(last.applied(text), text);
+        QCOMPARE(editor.removeObjects({"d"}, 3).applied(text).count("Create(shape)"), 2);
     }
 
     void timesAndOrdersSteps() {

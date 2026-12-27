@@ -1468,6 +1468,7 @@ Edit Editor::removeObjects(const QStringList &names, double time) const {
         edit.pieces << Edit::Piece{from, to - from, {}};
     };
     int kept = 0;
+    QHash<QString, int> definitions;
     for (const Step &step : m_scene.steps) {
         const auto used = std::find_if(names.begin(), names.end(), [&](const QString &name) { return uses(step, name); });
         const QString name = used == names.end() ? QString() : *used;
@@ -1476,6 +1477,15 @@ Edit Editor::removeObjects(const QStringList &names, double time) const {
             ++kept;
             played += past;
             continue;
+        }
+        // Deletion follows a name through the whole scene. A second assignment
+        // means we would also erase a different object and its animations.
+        if (step.kind == Step::Define && names.contains(step.name)) {
+            if (definitions.contains(step.name)) {
+                const int other = m_scene.definition(step.name, time) == &step ? definitions.value(step.name) : step.line;
+                return refuse(Texts::tr("%1 is still used on line %2").arg(step.name).arg(other));
+            }
+            definitions.insert(step.name, step.line);
         }
         // What was attached to it stays, by itself.
         if (((step.kind == Step::Define || step.kind == Step::Change) && names.contains(step.name))
@@ -1511,7 +1521,7 @@ Edit Editor::removeObjects(const QStringList &names, double time) const {
             }
             ++kept;
             played += past;
-            const int open = step.node.children[0].end + 1, close = step.node.close;
+            const int open = int(s.indexOf('(', step.node.children[0].end)) + 1, close = step.node.close;
             edit.pieces << Edit::Piece{open, close - open, stay.join(", ")};
         } else {
             return refuse(Texts::tr("%1 is still used on line %2").arg(name).arg(step.line));
