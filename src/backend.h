@@ -195,6 +195,8 @@ signals:
     void said(const QString &message);
     // Another file or scene is here, to be shown where its work is.
     void opened();
+    // Give the inspector a chance to commit a field before replacing this text.
+    void beforeReload();
     void saved();
     void saveDismissed();
 
@@ -205,11 +207,16 @@ private:
     void arrive();
     bool apply(const Edit &edit, bool follows = false);
     bool editable();
+    QByteArray sourceBytes() const;
+    void rememberDisk(const QByteArray &bytes);
+    bool readScene(const QString &path, QByteArray *bytes, bool reportError = true);
     void load(const QString &path, const QByteArray &bytes);
+    void replaceText(const QByteArray &bytes);
     void setText(const QString &text);
-    bool write(const QString &path);
+    bool write(const QString &path, bool replaceConfirmed = false);
     void watch();
     void diskChanged();
+    void reconcile(const QByteArray &bytes);
     // Lands the playhead on a whole step before the objects are changed.
     void settle(const QStringList &names);
     // What to move, size or turn for these: a graph's axes for a graph, and
@@ -249,10 +256,11 @@ private:
     QTimer m_diskSettled;
 
     QString m_path;
+    // Watch the bytes for external changes and compare edits as plain text.
     QByteArray m_onDisk;
+    QString m_savedSource;
     bool m_dirty = false;
     bool m_conflict = false;
-    bool m_crlf = false;
 
     QString m_source;
     QString m_wantedScene;

@@ -26,6 +26,10 @@ On the timeline, drag a step to another place, or its right edge to change how l
 
 Each change touches only the characters it has to. Comments, loops and everything else you wrote stay as they are, and one undo covers the canvas and the code. If the file changes in another editor, Omanim follows, and asks first if you have unsaved changes.
 
+Ctrl+S includes what you're typing in the panel. If a value is invalid, correct it or press Escape to restore the previous value. Undo stops at the last save, even in a series of arrow-key moves.
+
+If two objects share a Python name, Omanim blocks deletion on the canvas and points to the other assignment. Give the objects distinct names in the code before deleting one.
+
 ## What the canvas shows
 
 The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path, labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.

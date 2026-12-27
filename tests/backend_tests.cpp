@@ -1,7 +1,10 @@
+#include <QJsonDocument>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QTextCursor>
 #include <QTextDocument>
 #include <QtTest>
+#include <csignal>
 
 #include "backend.h"
 #include "cli.h"
@@ -103,6 +106,38 @@ private slots:
         QCOMPARE(app.said.size(), 1);
     }
 
+    void preservesUtf8MarkAndMixedLineEndings() {
+        App app;
+        const QString path = app.dir.filePath("mixed.py");
+        const QByteArray mark = "\xef\xbb\xbf";
+        const QByteArray mixed = mark + demo + "        self.wait(2)\r\n";
+        QVERIFY(write(path, mixed));
+        app.backend.open(path);
+        QCOMPARE(app.backend.source().toUtf8(), demo + "        self.wait(2)\n");
+        QVERIFY(!app.backend.dirty());
+        app.backend.addWait();
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QVERIFY(!app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), mixed);
+
+        // Other editors can change the encoding signature between saves.
+        QVERIFY(write(path, demo + "        self.wait(4)\r\n"));
+        QTRY_COMPARE(app.backend.duration(), 5.0);
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(write(path, mark + demo));
+        QTRY_COMPARE(app.backend.duration(), 1.0);
+        QVERIFY(!app.backend.conflict());
+        app.backend.addWait();
+        app.backend.save();
+        QCOMPARE(read(path), mark + app.backend.source().toUtf8());
+        app.backend.newFile();
+        app.picker.answer = app.dir.filePath("new.py");
+        app.backend.save();
+        QCOMPARE(read(app.picker.answer), app.backend.source().toUtf8());
+    }
+
     void followsAnotherEditor() {
         App app;
         const QString path = app.dir.filePath("demo.py");
@@ -116,14 +151,182 @@ private slots:
         app.backend.addWait();
         const QByteArray theirs = demo + "        self.wait(9)\n";
         QVERIFY(write(path, theirs));
+        QSignalSpy dismissed(&app.backend, &Backend::saveDismissed);
         app.backend.save();
         QVERIFY(app.backend.conflict());
         QCOMPARE(read(path), theirs);
+        QCOMPARE(dismissed.size(), 1);
+        // Saving after "Decide later" offers the choice again.
+        QSignalSpy changed(&app.backend, &Backend::fileChanged);
         app.backend.save();
+        QCOMPARE(changed.size(), 1);
+        QCOMPARE(dismissed.size(), 2);
         QCOMPARE(read(path), theirs);
         app.backend.keepMine();
         app.backend.save();
         QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void keepsMineAfterTheOtherFileDisappears() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, demo + "# changed\n"));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::remove(path));
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+        QVERIFY(!app.backend.dirty());
+
+        // The watcher can see the deletion before the user makes a choice.
+        app.backend.addWait();
+        QVERIFY(write(path, demo));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::remove(path));
+        QTRY_VERIFY(!app.backend.conflict());
+        app.backend.save();
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void asksBeforeReplacingAnUnreadableConflict() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray theirs = demo + "# changed\n";
+        QVERIFY(write(path, theirs));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        // Dismiss the portal the first time. Nothing should be overwritten.
+        app.backend.keepMine();
+        QCOMPARE(app.picker.suggested, path);
+        QVERIFY(app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), theirs);
+        QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.picker.answer = path;
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void saveAsCanReplaceAnUnreadableFile_data() {
+        QTest::addColumn<QByteArray>("replacement");
+        QTest::addColumn<bool>("unreadable");
+        QTest::newRow("unreadable") << demo << true;
+        QTest::newRow("oversized") << QByteArray((4 << 20) + 1, 'x') << false;
+        QTest::newRow("invalid UTF-8") << QByteArray("# caf\xe9\n") << false;
+    }
+
+    void saveAsCanReplaceAnUnreadableFile() {
+        QFETCH(QByteArray, replacement);
+        QFETCH(bool, unreadable);
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, replacement));
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.backend.save();
+        QVERIFY(app.backend.dirty());
+        QVERIFY(!app.backend.conflict());
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), replacement);
+
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.said.clear();
+        app.picker.answer = path;
+        app.backend.saveAs();
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(app.said.isEmpty());
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void saveAsStillChecksReadableChanges() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray theirs = demo + "# changed elsewhere\n";
+        QVERIFY(write(path, theirs));
+        app.picker.answer = path;
+        app.backend.saveAs();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        QCOMPARE(read(path), theirs);
+    }
+
+    void refusesToOverwriteAnOversizedReplacement() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray replacement((4 << 20) + 1, 'x');
+        QVERIFY(write(path, replacement));
+        QSignalSpy dismissed(&app.backend, &Backend::saveDismissed);
+        app.backend.save();
+        QCOMPARE(read(path), replacement);
+        QVERIFY(app.backend.dirty());
+        QCOMPARE(dismissed.size(), 1);
+        QCOMPARE(app.said.size(), 1);
+    }
+
+    void rejectsInvalidTextOnReloadAndSave() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        const QByteArray replacement = "# caf\xe9\n";
+        QVERIFY(write(path, replacement));
+        QTRY_VERIFY(!app.said.isEmpty());
+        QCOMPARE(app.backend.source().toUtf8(), demo);
+        app.backend.addWait();
+        const QString mine = app.backend.source();
+        app.backend.reload();
+        QCOMPARE(app.backend.source(), mine);
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), replacement);
+        QVERIFY(app.backend.dirty());
+    }
+
+    void keepingAfterUndoStillHasWorkToSave() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, demo + "        self.wait(9)\n"));
+        app.backend.save();
+        QVERIFY(app.backend.conflict());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), demo);
+        app.backend.keepMine();
+        QVERIFY(!app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        app.backend.save();
+        QCOMPARE(read(path), demo);
+        QVERIFY(!app.backend.dirty());
     }
 
     void refusesWhileTheTextIsBroken() {
@@ -389,6 +592,38 @@ private slots:
         QVERIFY(app.said.last()[0].toString().contains("out.gif"));
     }
 
+    void previewsKeepTheirOwnScriptAndFilm() {
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim"), cache = dir.filePath("cache");
+        // Stand in for the renderer with a film that identifies its script.
+        QVERIFY(write(command, "#!/bin/bash\nset -e\n"
+                               "while [[ $1 != --media_dir ]]; do shift; done\n"
+                               "mkdir -p \"$2\"\ncp \"${@: -2:1}\" \"$2/film.mp4\"\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim first(nullptr, command, cache), second(nullptr, command, cache);
+        QSignalSpy one(&first, &Manim::previewReady), two(&second, &Manim::previewReady);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = dir.path();
+        job.source = "first";
+        first.render(job);
+        job.source = "other";
+        second.render(job);
+        QTRY_COMPARE(one.size(), 1);
+        QTRY_COMPARE(two.size(), 1);
+        const QString preview = one.first().first().toString();
+        QCOMPARE(read(preview), QByteArray("first"));
+        QCOMPARE(read(two.first().first().toString()), QByteArray("other"));
+
+        // A later export in the second window must leave the first preview playable.
+        QSignalSpy exported(&second, &Manim::exported);
+        job.output = dir.filePath("out.mp4");
+        second.render(job);
+        QTRY_COMPARE(exported.size(), 1);
+        QCOMPARE(read(job.output), QByteArray("other"));
+        QCOMPARE(read(preview), QByteArray("first"));
+    }
+
     void saysWhatManimSaid() {
         App app(false);
         QSignalSpy failed(&app.manim, &Manim::failed);
@@ -411,6 +646,98 @@ private slots:
         // The circle's edge, a unit right of the middle, in Manim's red.
         QCOMPARE(image.pixelColor(960 + 135, 540), QColor("#FC6255"));
         QCOMPARE(image.pixelColor(960, 540), QColor(Qt::black));
+    }
+
+    void neverExportsOverTheSource() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        const QString alias = app.dir.filePath("scene.png");
+        QVERIFY(write(path, demo));
+        QVERIFY(QFile::link(path, alias));
+        QCOMPARE(Cli::run({"frame", path, "-o", alias}), 1);
+        QCOMPARE(read(path), demo);
+        app.backend.open(path);
+        app.picker.answer = alias;
+        app.backend.exportDialog("png", "h");
+        QVERIFY(!app.manim.running());
+        QVERIFY(!app.said.isEmpty());
+        QCOMPARE(read(path), demo);
+    }
+
+    void exportsAfterTheSceneWasMoved() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        QVERIFY(QFile::rename(path, app.dir.filePath("moved.py")));
+        QSignalSpy exported(&app.manim, &Manim::exported);
+        app.picker.answer = app.dir.filePath("out.mp4");
+        app.backend.exportDialog("mp4", "l");
+        QTRY_COMPARE(exported.size(), 1);
+        QCOMPARE(read(app.picker.answer), QByteArray("film"));
+        QVERIFY(!QFileInfo::exists(path));
+    }
+
+    void commandsReadPipes() {
+        QProcess command;
+        command.start(QCoreApplication::applicationDirPath() + "/omanim", {"check", "/dev/stdin", "--json"});
+        QVERIFY(command.waitForStarted());
+        QCOMPARE(command.write(demo), demo.size());
+        command.closeWriteChannel();
+        QVERIFY(command.waitForFinished());
+        QCOMPARE(command.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(command.exitCode(), 0);
+        QCOMPARE(QJsonDocument::fromJson(command.readAllStandardOutput())["scene"].toString(), QString("Demo"));
+    }
+
+    void interruptedRendersReleaseTheirCache() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("scene.py"), tool = dir.filePath("manim");
+        QVERIFY(write(path, demo));
+        // Wait on the parent's pipe so the renderer exits even after a crash.
+        QVERIFY(write(tool, "#!/bin/bash\necho \"${@: -2:1}\" > \"$1.ready\"\nexec cat >/dev/null\n"));
+        QVERIFY(QFile::setPermissions(tool, QFile::ReadOwner | QFile::ExeOwner));
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("XDG_CACHE_HOME", dir.path());
+        env.insert("OMANIM_MANIM", tool);
+        const QString ready = dir.filePath("render.ready");
+        QProcess command;
+        command.setProcessEnvironment(env);
+        command.setProgram(QCoreApplication::applicationDirPath() + "/omanim");
+        command.setArguments({"render", path, "-o", dir.filePath("out.mp4")});
+        command.start();
+        QTRY_VERIFY(!read(ready).isEmpty());
+        const QString abandoned = QFileInfo(QString::fromUtf8(read(ready)).trimmed()).absolutePath();
+        QVERIFY(QFile::remove(ready));
+        command.kill();
+        QVERIFY(command.waitForFinished());
+        QVERIFY(QFileInfo::exists(abandoned));
+
+        command.start();
+        QTRY_VERIFY(!read(ready).isEmpty());
+        const QString active = QFileInfo(QString::fromUtf8(read(ready)).trimmed()).absolutePath();
+        QVERIFY(!QFileInfo::exists(abandoned));
+        QVERIFY(QFileInfo::exists(active));
+        const auto pid = command.processId();
+        QVERIFY(pid > 0);
+        QCOMPARE(::kill(pid, SIGINT), 0);
+        QVERIFY(command.waitForFinished());
+        QCOMPARE(command.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(command.exitCode(), 1);
+        QVERIFY(command.readAllStandardError().contains("render interrupted"));
+        QVERIFY(!QFileInfo::exists(active));
+        QVERIFY(!QFileInfo::exists(dir.filePath("out.mp4")));
+    }
+
+    void commandsRejectInvalidInput() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("scene.py"), output = dir.filePath("out.png");
+        QVERIFY(write(path, demo + "# caf\xe9\n"));
+        QCOMPARE(Cli::run({"check", path}), 1);
+        QVERIFY(write(path, demo));
+        for (const QString &time : QStringList{"nan", "inf", "-1"})
+            QCOMPARE(Cli::run({"frame", path, "--at", time, "-o", output}), 1);
+        QVERIFY(!QFileInfo::exists(output));
     }
 
     // A scene on disk, opened.
@@ -456,6 +783,29 @@ private slots:
         QVERIFY(app.backend.source().contains("move_to([1, 0, 0])"));
         app.backend.undo();
         QVERIFY(!app.backend.canUndo());
+    }
+
+    void undoStopsAtTheLastSave() {
+        App app;
+        start(app, "a = Circle().move_to([0, 0, 0])\nself.add(a)");
+        app.backend.select("a");
+        app.backend.nudge(1, 0);
+        app.backend.save();
+        app.backend.nudge(1, 0);
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), read(app.backend.path()));
+        QVERIFY(!app.backend.dirty());
+
+        QTextCursor cursor(app.backend.findChild<QTextDocument *>());
+        cursor.movePosition(QTextCursor::End);
+        cursor.insertText("# one");
+        app.backend.save();
+        cursor.insertText(" two");
+        QVERIFY(app.backend.dirty());
+        app.backend.undo();
+        QCOMPARE(app.backend.source().toUtf8(), read(app.backend.path()));
+        QVERIFY(!app.backend.dirty());
     }
 
     void dragsADotAlongACurve() {

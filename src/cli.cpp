@@ -14,7 +14,9 @@
 #include <cstdio>
 
 #include "equations.h"
+#include "filepaths.h"
 #include "manim.h"
+#include "quit.h"
 #include "scene.h"
 #include "stage.h"
 
@@ -67,7 +69,7 @@ Options parse(const QStringList &arguments) {
         } else if (argument == "--at") {
             bool ok = false;
             options.at = value().toDouble(&ok);
-            if (options.error.isEmpty() && (!ok || options.at < 0))
+            if (options.error.isEmpty() && (!ok || !qIsFinite(options.at) || options.at < 0))
                 options.error = "--at needs a number of seconds";
         } else if (argument.startsWith('-')) {
             options.error = "unknown option " + argument;
@@ -163,6 +165,7 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     if (!manim.installed())
         return fail("Manim isn't installed: uv tool install --with typst manim");
     QEventLoop loop;
+    quitOnSignals(&loop);
     bool done = false;
     QObject::connect(&manim, &Manim::exported, &loop, [&] {
         done = true;
@@ -180,7 +183,7 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     if (!done)
         loop.exec();
     if (!done)
-        return fail(manim.error());
+        return fail(manim.running() ? QStringLiteral("render interrupted") : manim.error());
     print(stdout, options.json ? QString::fromUtf8(QJsonDocument(QJsonObject{{"output", options.output}}).toJson(QJsonDocument::Compact)) : options.output);
     return 0;
 }
@@ -209,9 +212,17 @@ int Cli::run(const QStringList &arguments) {
     if (!options.error.isEmpty())
         return fail(options.error);
     QFile file(options.file);
-    if (!file.open(QIODevice::ReadOnly))
+    // /dev/stdin and shell process substitutions can be pipes.
+    if (QFileInfo(file).isDir() || !file.open(QIODevice::ReadOnly))
         return fail("can't open " + options.file);
-    const QString source = QString::fromUtf8(file.readAll()).replace("\r\n", "\n");
+    if (command != "check" && !options.output.isEmpty() && sameFile(options.output, options.file))
+        return fail("the output would overwrite " + options.file);
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return fail("can't read " + options.file);
+    if (!bytes.isValidUtf8())
+        return fail(options.file + " isn't UTF-8 text");
+    const QString source = QString::fromUtf8(bytes).replace("\r\n", "\n");
     const Scene scene = Scene::read(source, options.scene);
     if (!scene.problem.message.isEmpty())
         return fail(QString("line %1: %2").arg(scene.problem.line).arg(scene.problem.message));

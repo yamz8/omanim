@@ -1,8 +1,10 @@
 #pragma once
 
 #include <QEventLoopLocker>
+#include <QLockFile>
 #include <QObject>
 #include <QProcess>
+#include <QTemporaryDir>
 #include <memory>
 
 // Runs the user's Manim, which draws the real film. It runs the Python in the
@@ -69,6 +71,11 @@ private:
     QString m_fixed;
     QString m_command;
     QString m_cache;
+    // A ready preview still needs its file until the next render.
+    std::unique_ptr<QLockFile> m_mediaLock;
+    std::unique_ptr<QLockFile> m_runLock;
+    std::unique_ptr<QTemporaryDir> m_run;
+    QString m_media;
     std::unique_ptr<QProcess> m_process;
     // Closing the window must not cut an export short.
     std::unique_ptr<QEventLoopLocker> m_lock;

@@ -113,11 +113,9 @@ ApplicationWindow {
         code.code.forceActiveFocus()
     }
     function home() { stage.forceActiveFocus() }
-    // What is being typed in a field counts from here on. The code always does,
-    // and whoever types there goes on typing.
+    // A rejected value stays in the field for correction or Escape.
     function settled() {
-        if (!code.code.activeFocus && !inspector.settle())
-            home()
+        return code.code.activeFocus || inspector.settle()
     }
     // Shown to be read, the keys go on doing what they do, and the same one
     // hides it again. Return or a click begins typing there.
@@ -173,16 +171,21 @@ ApplicationWindow {
             exporter.open()
     }
 
-    // Leaving the file, whichever way, asks about unsaved work first.
+    // The inspector can have an edit even when the source still matches disk.
     property var afterwards: null
     property bool quitting: false
-    function leaveFor(action) {
-        if (!backend.dirty) {
-            action()
-            return
-        }
+    function canLeave(action) {
+        if (!settled())
+            return false
+        if (!backend.dirty)
+            return true
         afterwards = action
         leave.open()
+        return false
+    }
+    function leaveFor(action) {
+        if (canLeave(action))
+            action()
     }
     function goOn() {
         const action = afterwards
@@ -192,10 +195,8 @@ ApplicationWindow {
     }
     function quit() { quitting = true; win.close() }
     onClosing: close => {
-        if (backend.dirty && !quitting) {
+        if (!quitting && !canLeave(quit))
             close.accepted = false
-            leaveFor(quit)
-        }
     }
 
     Connections {
@@ -206,7 +207,13 @@ ApplicationWindow {
         function onOpened() { win.waiting = ""; backend.showWork() }
         function onSaved() { win.goOn() }
         function onSaveDismissed() { win.afterwards = null }
-        function onFileChanged() { if (backend.conflict && !conflict.opened) conflict.open() }
+        function onBeforeReload() { win.settled() }
+        function onFileChanged() {
+            if (backend.conflict)
+                conflict.open()
+            else if (conflict.visible)
+                conflict.close()
+        }
     }
     Connections {
         target: backend.manim
@@ -226,7 +233,7 @@ ApplicationWindow {
         }
     }
 
-    // The file it was started with was there before the window.
+    // A plain launch starts at the same point as New.
     Component.onCompleted: backend.showWork()
 
     FrameAnimation {
@@ -245,8 +252,8 @@ ApplicationWindow {
     }
     Shortcut { sequence: "?"; enabled: win.keys || help.opened; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequences: ["F1", "Ctrl+?"]; onActivated: help.opened ? help.close() : help.open() }
-    Shortcut { sequence: "Q"; enabled: win.keys; onActivated: win.leaveFor(win.quit) }
-    Shortcut { sequence: "Ctrl+Q"; onActivated: win.leaveFor(win.quit) }
+    Shortcut { sequence: "Q"; enabled: win.keys; onActivated: win.close() }
+    Shortcut { sequence: "Ctrl+Q"; enabled: !win.asking; onActivated: win.close() }
     Shortcut { sequence: "Space"; enabled: win.keys; onActivated: win.showFilm ? film.item.toggle() : backend.togglePlaying() }
     Shortcut { sequence: "A"; enabled: win.keys; onActivated: backend.animating = !backend.animating }
     Shortcut { sequence: "W"; enabled: win.keys; onActivated: backend.addWait() }
@@ -304,8 +311,8 @@ ApplicationWindow {
     }
     Shortcut { sequences: [StandardKey.Undo]; enabled: !win.asking; onActivated: win.gesture ? win.gesture.drop() : backend.undo() }
     Shortcut { sequences: ["Ctrl+Shift+Z", "Ctrl+Y"]; enabled: !win.asking && win.gesture === null; onActivated: backend.redo() }
-    Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: { win.settled(); backend.save() } }
-    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: { win.settled(); backend.saveAs() } }
+    Shortcut { sequence: "Ctrl+S"; enabled: !win.asking; onActivated: if (win.settled()) backend.save() }
+    Shortcut { sequence: "Ctrl+Shift+S"; enabled: !win.asking; onActivated: if (win.settled()) backend.saveAs() }
     Shortcut { sequence: "Ctrl+O"; enabled: !win.asking; onActivated: win.leaveFor(backend.openDialog) }
     Shortcut { sequence: "Ctrl+N"; enabled: !win.asking; onActivated: win.leaveFor(backend.newFile) }
 
@@ -937,8 +944,8 @@ ApplicationWindow {
         heading: qsTr("Save your changes?")
         // Dismissing it loses nothing and goes nowhere.
         property bool answered: false
-        onOpened: answered = false
-        onClosed: if (!answered) win.afterwards = null
+        onAboutToShow: answered = false
+        onAboutToHide: if (!answered) win.afterwards = null
         Shortcut { sequences: ["Return", "Ctrl+S"]; enabled: leave.opened; onActivated: leave.save() }
         function save() { answered = true; close(); backend.save() }
         Words { text: qsTr("%1 has changes that aren't saved.").arg(backend.fileName) }

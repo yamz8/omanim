@@ -1,6 +1,7 @@
 #include "quit.h"
 
 #include <QCoreApplication>
+#include <QEventLoop>
 #include <QSocketNotifier>
 #include <csignal>
 #include <fcntl.h>
@@ -19,16 +20,21 @@ void wake(int) {
 
 } // namespace
 
-void quitOnSignals() {
+void quitOnSignals(QEventLoop *loop) {
     // Closed in the Typst processes this app starts.
     if (pipe2(ends, O_CLOEXEC | O_NONBLOCK) != 0)
         return;
-    auto *notifier = new QSocketNotifier(ends[0], QSocketNotifier::Read, qApp);
-    QObject::connect(notifier, &QSocketNotifier::activated, qApp, [] {
+    QObject *context = loop ? static_cast<QObject *>(loop) : qApp;
+    auto *notifier = new QSocketNotifier(ends[0], QSocketNotifier::Read, context);
+    QObject::connect(notifier, &QSocketNotifier::activated, context, [loop] {
         char byte;
         while (read(ends[0], &byte, 1) > 0) {
         }
-        QCoreApplication::quit();
+        // A command-line render runs its own loop without calling app.exec().
+        if (loop)
+            loop->quit();
+        else
+            QCoreApplication::quit();
     });
     struct sigaction action = {};
     action.sa_handler = wake;
