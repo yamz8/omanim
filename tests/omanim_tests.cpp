@@ -988,6 +988,49 @@ private slots:
         QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
     }
 
+    void windowGivesTheKeyboardWhereItIsAskedFor() {
+        Opened opened;
+        QVERIFY(opened.stage);
+        auto *window = opened.window;
+        Backend &backend = opened.backend;
+        window->resize(1200, 780);
+        const QString path = opened.dir.path() + "/two.py";
+        QVERIFY(write(path, "from manim import *\n\n\nclass A(Scene):\n    def construct(self):\n        t = Text(\"Hello\")\n        self.add(t)\n"
+                            "        self.wait(1)\n\n\nclass B(Scene):\n    def construct(self):\n        self.wait(1)\n"));
+        backend.open(path);
+        auto *scenes = item(window->contentItem(), "scenes");
+        QVERIFY(scenes);
+        QTRY_VERIFY(scenes->isVisible() && window->width() == 1200);
+
+        // Words picked by a double-click are typed in the code while it is there.
+        QTest::keyClick(window, Qt::Key_C);
+        auto *editor = item(window->contentItem(), "editor");
+        QTRY_VERIFY(editor && editor->isVisible());
+        QTest::qWait(50);
+        QTest::mouseDClick(window, Qt::LeftButton, {}, opened.at(0, 0));
+        QVERIFY(editor->hasActiveFocus());
+        QVERIFY(backend.source().contains("Hello"));
+
+        // The list open, a click into the code is for the code.
+        QTest::mouseClick(window, Qt::LeftButton, {}, scenes->mapToScene({20, 12}).toPoint());
+        QTRY_VERIFY(scenes->hasActiveFocus());
+        const QPoint into = editor->mapToScene({200, 160}).toPoint();
+        QVERIFY(into.x() > scenes->mapToScene({200, 0}).x());
+        QTest::mouseClick(window, Qt::LeftButton, {}, into);
+        QTRY_VERIFY(editor->hasActiveFocus());
+        QTest::qWait(300);
+        QVERIFY(editor->hasActiveFocus());
+
+        // Broken code keeps its scene, and the list says which.
+        QTest::keyClick(window, Qt::Key_Home, Qt::ControlModifier);
+        QTest::keyClick(window, '(');
+        QVERIFY(!backend.problem().isEmpty());
+        QMetaObject::invokeMethod(scenes, "activated", Q_ARG(int, 1));
+        QCOMPARE(backend.sceneName(), "A");
+        QCOMPARE(scenes->property("currentIndex").toInt(), 0);
+        QVERIFY2(opened.warnings.isEmpty(), qPrintable(opened.warnings.join('\n')));
+    }
+
     void windowKeepsThingsTogether() {
         Opened opened;
         QVERIFY(opened.stage);

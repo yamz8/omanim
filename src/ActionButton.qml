@@ -12,12 +12,13 @@ AbstractButton {
     property bool plain: false
     property string hint: ""
     property bool beside: false
+    property int pad: 12
 
     focusPolicy: Qt.NoFocus
     Accessible.name: text
     hoverEnabled: true
-    leftPadding: 12
-    rightPadding: 12
+    leftPadding: pad
+    rightPadding: pad
     implicitHeight: 32
     implicitWidth: contentItem.implicitWidth + leftPadding + rightPadding
     opacity: enabled ? 1 : 0.4

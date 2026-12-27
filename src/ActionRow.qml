@@ -47,7 +47,7 @@ AbstractButton {
         sourceComponent: Tip {
             parent: row
             visible: true
-            text: row.hint || row.text
+            text: caption.truncated && row.hint !== "" ? row.text + "\n" + row.hint : row.hint || row.text
         }
     }
 }

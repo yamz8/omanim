@@ -271,6 +271,19 @@ private slots:
         QVERIFY(std::abs(box.height() - 2) < 0.02 && box.width() < 0.02);
     }
 
+    void opensALongFilmAtOnce() {
+        QByteArray body;
+        for (int i = 0; i < 300; ++i)
+            body += "c" + QByteArray::number(i) + " = Circle()\nself.play(Create(c" + QByteArray::number(i) + "))\nself.play(FadeOut(c" + QByteArray::number(i) + "))\n";
+        App app;
+        start(app, body);
+        QElapsedTimer timer;
+        timer.start();
+        app.backend.showWork();
+        QVERIFY2(timer.elapsed() < 1500, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(app.backend.time(), app.backend.duration() - 1);
+    }
+
     void addsWhereItCanBeSeen() {
         App app;
         start(app, "t = Text(\"a sentence as long as this\")\nself.add(t)\nself.wait(1)");

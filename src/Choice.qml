@@ -10,8 +10,9 @@ ComboBox {
     implicitHeight: 32
     focusPolicy: Qt.NoFocus
     hoverEnabled: true
-    leftPadding: 10
-    rightPadding: 28
+    // The arrow is on the other side in languages read the other way.
+    leftPadding: mirrored ? 28 : 10
+    rightPadding: mirrored ? 10 : 28
     topPadding: 0
     bottomPadding: 0
 
@@ -64,7 +65,8 @@ ComboBox {
         padding: 1
         // The arrows, Return and Escape are for the list while it is open.
         onOpened: choice.forceActiveFocus()
-        onClosed: choice.done()
+        // Unless a click elsewhere gave them to something else already.
+        onClosed: if (choice.activeFocus) choice.done()
         margins: 8
         implicitHeight: Math.min(contentItem.implicitHeight + 2, 340)
         background: Rectangle {

@@ -38,6 +38,8 @@ ApplicationWindow {
     // What the canvas could have, were there no panel beside it.
     readonly property real roomAcross: width - shelfWidth - 2 * gap
     readonly property int panelLeast: 268
+    // A narrow window's bar has long words to hold, too.
+    readonly property int headPad: width < 560 ? 6 : 12
     readonly property real panelHeight: showCode ? 220 : 190
     // The panel stands beside the canvas, or under it where that leaves the
     // canvas a good deal larger, as in half of a screen.
@@ -95,6 +97,14 @@ ApplicationWindow {
         }
         if ((kind === "Text" || kind === "MathTypst") && !showCode)
             Qt.callLater(inspector.editText)
+    }
+    function write() {
+        if (!showCode) {
+            inspector.editText()
+            return
+        }
+        code.meet()
+        code.code.forceActiveFocus()
     }
     function home() { stage.forceActiveFocus() }
     // What is being typed in a field counts from here on. The code always does,
@@ -234,7 +244,7 @@ ApplicationWindow {
     Shortcut { sequence: "Tab"; enabled: win.keys; onActivated: backend.selectNext(1) }
     Shortcut { sequence: "Shift+Tab"; enabled: win.keys; onActivated: backend.selectNext(-1) }
     Shortcut { sequence: "Ctrl+A"; enabled: win.keys; onActivated: backend.selectAll() }
-    Shortcut { sequence: "Return"; enabled: win.keys; onActivated: win.showCode ? code.code.forceActiveFocus() : inspector.editText() }
+    Shortcut { sequence: "Return"; enabled: win.keys; onActivated: win.write() }
     Shortcut { sequences: ["Delete", "Backspace"]; enabled: win.keys; onActivated: backend.removeSelected() }
     Shortcut { sequences: ["+", "="]; enabled: win.keys; onActivated: backend.resize(1.1) }
     Shortcut { sequence: "-"; enabled: win.keys; onActivated: backend.resize(1 / 1.1) }
@@ -330,7 +340,7 @@ ApplicationWindow {
                     }
                     // Where the playhead is, and how long it all takes.
                     Label {
-                        visible: win.width > 640
+                        visible: win.width > 640 * theme.textSize / 12
                         Layout.alignment: Qt.AlignBaseline
                         text: qsTr("%1 of %2 s").arg(backend.time.toLocaleString(Qt.locale(translator.language), "f", 1))
                                               .arg(backend.duration.toLocaleString(Qt.locale(translator.language), "f", 1))
@@ -340,19 +350,29 @@ ApplicationWindow {
                     Item { Layout.fillWidth: true }
                 }
                 Choice {
+                    objectName: "scenes"
                     onDone: win.home()
                     visible: backend.sceneNames.length > 1
                     // It gives way before the words beside it do.
                     Layout.fillWidth: true
                     Layout.minimumWidth: 64
-                    Layout.preferredWidth: 180
+                    Layout.preferredWidth: win.width < 560 ? 64 : 180
                     Layout.maximumWidth: 180
                     model: backend.sceneNames
                     currentIndex: backend.sceneNames.indexOf(backend.sceneName)
-                    onActivated: at => backend.sceneName = backend.sceneNames[at]
+                    onActivated: at => {
+                        backend.sceneName = backend.sceneNames[at]
+                        // Broken code keeps the scene there is.
+                        currentIndex = Qt.binding(() => backend.sceneNames.indexOf(backend.sceneName))
+                    }
                 }
                 ActionButton {
                     objectName: "animate"
+                    pad: win.headPad
+                    // Where the words are longer still, they get smaller.
+                    Layout.fillWidth: win.width < 560
+                    Layout.minimumWidth: 40
+                    Layout.maximumWidth: implicitWidth
                     text: qsTr("Animate")
                     hint: qsTr("Changes become movement (A)")
                     plain: true
@@ -360,20 +380,25 @@ ApplicationWindow {
                     checked: backend.animating
                     onClicked: backend.animating = !backend.animating
                 }
-                ActionButton { objectName: "codeButton"; text: qsTr("Code"); hint: "C"; plain: true; checked: win.showCode; onClicked: win.toggleCode(false) }
+                ActionButton { objectName: "codeButton"; pad: win.headPad; Layout.fillWidth: win.width < 560; Layout.minimumWidth: 40; Layout.maximumWidth: implicitWidth; text: qsTr("Code"); hint: "C"; plain: true; checked: win.showCode; onClicked: win.toggleCode(false) }
                 ActionButton {
                     id: previewButton
                     objectName: "previewButton"
+                    pad: win.headPad
+                    // Where the words are longer still, they get smaller.
+                    Layout.fillWidth: win.width < 560
+                    Layout.minimumWidth: 40
+                    Layout.maximumWidth: implicitWidth
                     plain: true
                     // As wide with either word, so that nothing beside it moves.
                     TextMetrics { id: either; font: previewButton.contentItem.font; text: qsTr("Preview") }
                     TextMetrics { id: or_; font: either.font; text: qsTr("Stop") }
-                    implicitWidth: Math.ceil(Math.max(either.advanceWidth, or_.advanceWidth)) + 26
+                    implicitWidth: Math.ceil(Math.max(either.advanceWidth, or_.advanceWidth)) + 2 * pad + 2
                     text: backend.manim.running ? qsTr("Stop") : qsTr("Preview")
                     hint: qsTr("Render with Manim (R)")
                     onClicked: backend.manim.running ? backend.manim.cancel() : win.preview()
                 }
-                ActionButton { text: qsTr("Export"); hint: "Ctrl+Shift+E"; Layout.leftMargin: 4; enabled: !backend.manim.running; onClicked: win.wantsExport() }
+                ActionButton { pad: win.headPad; Layout.fillWidth: win.width < 560; Layout.minimumWidth: 40; Layout.maximumWidth: implicitWidth; text: qsTr("Export"); hint: "Ctrl+Shift+E"; Layout.leftMargin: 4; enabled: !backend.manim.running; onClicked: win.wantsExport() }
             }
 
             Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Qt.alpha(theme.foreground, 0.12) }
@@ -508,7 +533,8 @@ ApplicationWindow {
                                 held = ""
                             }
                             onCanceled: { win.held = null; backend.endDrag(); held = "" }
-                            onDoubleClicked: if (backend.selected !== "") inspector.editText()
+                            // Where its words are typed: in the code while that is shown.
+                            onDoubleClicked: if (backend.selected !== "") win.write()
                             id: hand
                         }
 
@@ -737,7 +763,9 @@ ApplicationWindow {
                         objectName: "divider"
                         visible: win.showCode && !win.stacked
                         anchors.left: parent.left
-                        anchors.leftMargin: -4
+                        // Beside the bar the code has at this edge in languages
+                        // read from the right.
+                        anchors.leftMargin: win.rightToLeft ? -9 : -4
                         width: 9
                         height: parent.height
                         hoverEnabled: true
@@ -915,9 +943,9 @@ ApplicationWindow {
         Words { text: qsTr("Another program changed %1 while you had unsaved changes here. Taking its version can be undone.").arg(backend.fileName) }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            ActionButton { text: qsTr("Decide later"); onClicked: conflict.close() }
-            ActionButton { text: qsTr("Keep mine"); onClicked: { backend.keepMine(); conflict.close() } }
-            ActionButton { text: qsTr("Take the file's"); strong: true; onClicked: { backend.reload(); conflict.close() } }
+            ActionButton { pad: win.headPad; text: qsTr("Decide later"); onClicked: conflict.close() }
+            ActionButton { pad: win.headPad; text: qsTr("Keep mine"); onClicked: { backend.keepMine(); conflict.close() } }
+            ActionButton { pad: win.headPad; text: qsTr("Take the file's"); strong: true; onClicked: { backend.reload(); conflict.close() } }
         }
     }
 

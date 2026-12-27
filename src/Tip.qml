@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Window
 
 // A few words about what is under the mouse, in the theme's own look.
 ToolTip {
@@ -12,6 +13,8 @@ ToolTip {
     onTextChanged: if (text !== "") words = text
     Component.onCompleted: words = text
 
+    // Long ones go on under themselves, inside the window.
+    width: Math.min(implicitWidth, (parent && parent.Window.window ? parent.Window.window.width : 480) - 2 * margins)
     delay: 600
     margins: 6
     padding: 5
@@ -30,5 +33,6 @@ ToolTip {
         color: theme.foreground
         font.pixelSize: theme.textSize
         horizontalAlignment: Text.AlignLeft
+        wrapMode: Text.Wrap
     }
 }

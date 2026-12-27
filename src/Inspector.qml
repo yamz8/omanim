@@ -123,7 +123,7 @@ Item {
                 visible: inspector.type === "object"
                 Layout.fillWidth: true
                 // Under the canvas a value stands by its name, several in a row.
-                columns: inspector.wide ? Math.max(2, 2 * Math.floor(inspector.width / 340)) : 2
+                columns: inspector.wide ? Math.max(2, 2 * Math.floor(inspector.width / (400 * theme.textSize / 12))) : 2
                 uniformCellWidths: true
                 columnSpacing: inspector.wide ? 24 : 16
                 rowSpacing: 6
@@ -138,7 +138,7 @@ Item {
                         readonly property bool range: modelData.key === "x_range" || modelData.key === "y_range"
                         Layout.columnSpan: !inspector.wide || modelData.text ? grid.columns : range ? 2 : 1
                         // From, to and step.
-                        room: range ? Math.max(136, inspector.room + 26) : inspector.room
+                        room: range ? Math.min(inspector.width * 0.6, Math.max(136 * theme.textSize / 12, inspector.room + 26)) : inspector.room
                         spoken: inspector.names[modelData.key] || inspector.kinds[inspector.what.kind] || ""
                         label: modelData.text && modelData.key !== "function" ? "" : inspector.names[modelData.key]
                         value: modelData.value
@@ -402,6 +402,7 @@ Item {
                     }
                     Choice {
                         objectName: "effect"
+                        Accessible.name: qsTr("Animation")
                         onDone: inspector.done()
                         visible: animation.modelData.kind !== "animate" && !animation.modelData.along
                         Layout.fillWidth: true
@@ -475,7 +476,7 @@ Item {
         Layout.topMargin: 8
         Layout.leftMargin: -8
         Layout.rightMargin: -8
-        columns: Math.max(1, Math.floor(inspector.width / 230))
+        columns: Math.max(1, Math.floor(inspector.width / (260 * theme.textSize / 12)))
         rowSpacing: 0
         columnSpacing: 8
     }

@@ -414,9 +414,9 @@ void Backend::showWork() {
     if (m_scene.at(time).shown.isEmpty()) {
         // All of it left at the end: just before the last of it does.
         time = 0;
-        for (const Step &step : m_scene.steps)
-            if (step.timed() && !m_scene.at(step.begin).shown.isEmpty())
-                time = step.begin;
+        for (auto step = m_scene.steps.crbegin(); step != m_scene.steps.crend() && time == 0; ++step)
+            if (step->timed() && !m_scene.at(step->begin).shown.isEmpty())
+                time = step->begin;
     }
     setTime(time);
 }
