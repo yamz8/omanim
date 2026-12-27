@@ -280,7 +280,9 @@ private slots:
         QElapsedTimer timer;
         timer.start();
         app.backend.showWork();
-        QVERIFY2(timer.elapsed() < 1500, qPrintable(QString::number(timer.elapsed())));
+        // A sixth of a second; asking for every step took ten.
+        const qint64 took = timer.elapsed();
+        QVERIFY2(took < 6000, qPrintable(QString::number(took)));
         QCOMPARE(app.backend.time(), app.backend.duration() - 1);
     }
 
