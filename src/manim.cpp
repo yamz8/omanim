@@ -74,18 +74,30 @@ void Manim::render(const Job &job) {
     if (m_process || !installed())
         return;
     m_job = job;
-    // One folder per file, so Manim reuses the animations that didn't change.
+    // Reuse unchanged animations, but never another window's script or film.
     const QByteArray hash = QCryptographicHash::hash((job.folder + '/' + job.scene).toUtf8(), QCryptographicHash::Sha1).toHex().left(12);
     const QString folder = m_cache + '/' + QString::fromLatin1(hash);
-    const QString script = folder + "/scene.py";
     QDir().mkpath(folder);
+    // A fresh path also keeps Python from loading stale bytecode after a
+    // same-length edit in the same second.
+    m_run = std::make_unique<QTemporaryDir>(folder + "/run-XXXXXX");
+    if (!m_run->isValid()) {
+        fail(tr("Can't write to %1").arg(folder));
+        return;
+    }
+    const QString script = m_run->filePath("scene.py");
     QSaveFile file(script);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(job.source.toUtf8()) < 0 || !file.commit()) {
         fail(tr("Can't write to %1").arg(folder));
         return;
     }
-    QStringList arguments{"render", "-q", job.quality, "--media_dir", folder + "/media", "--progress_bar", "none", "-o", "film"};
+    // If another render or preview owns the cache, render privately instead
+    // of blocking or deleting its output. A long export never times out.
+    m_mediaLock = std::make_unique<QLockFile>(folder + "/media.lock");
+    m_mediaLock->setStaleLockTime(0);
+    m_media = m_mediaLock->tryLock() ? folder + "/media" : m_run->filePath("media");
+    QStringList arguments{"render", "-q", job.quality, "--media_dir", m_media, "--progress_bar", "none", "-o", "film"};
     if (job.format == "png")
         arguments << "-s";
     else
@@ -93,7 +105,7 @@ void Manim::render(const Job &job) {
     if (job.format == "mov")
         arguments << "-t";
     // Whatever film is found afterwards is then from this run.
-    QDirIterator old(folder + "/media", {"film*"}, QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator old(m_media, {"film*"}, QDir::Files, QDirIterator::Subdirectories);
     while (old.hasNext())
         QFile::remove(old.next());
     if (!job.output.isEmpty())
@@ -116,6 +128,8 @@ void Manim::cancel() {
     m_process->kill();
     m_process->waitForFinished(1000);
     m_process.reset();
+    m_mediaLock.reset();
+    m_run.reset();
     m_lock.reset();
     m_installing = false;
     emit changed();
@@ -136,6 +150,8 @@ void Manim::fail(const QString &message) {
     // Its own signal is on the stack when this comes from the process.
     if (m_process)
         m_process.release()->deleteLater();
+    m_mediaLock.reset();
+    m_run.reset();
     m_lock.reset();
     m_installing = false;
     emit changed();
@@ -172,7 +188,7 @@ void Manim::finished(bool ok) {
         return;
     }
     QString film;
-    QDirIterator made(QFileInfo(m_process->arguments().at(m_process->arguments().size() - 2)).absolutePath() + "/media", {"film*." + m_job.format}, QDir::Files, QDirIterator::Subdirectories);
+    QDirIterator made(m_media, {"film*." + m_job.format}, QDir::Files, QDirIterator::Subdirectories);
     while (made.hasNext())
         film = made.next();
     if (film.isEmpty()) {
@@ -200,6 +216,8 @@ void Manim::finished(bool ok) {
     }
     const QString output = m_job.output;
     m_process.release()->deleteLater();
+    m_mediaLock.reset();
+    m_run.reset();
     m_lock.reset();
     m_progress = 1;
     emit changed();

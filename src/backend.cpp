@@ -1689,6 +1689,10 @@ void Backend::redo() {
 }
 
 void Backend::renderTo(const QString &output, const QString &format, const QString &quality) {
+    if (!output.isEmpty() && !m_path.isEmpty() && QFileInfo(output) == QFileInfo(m_path)) {
+        emit said(tr("Can't write to %1").arg(QFileInfo(output).fileName()));
+        return;
+    }
     int plays = 0;
     for (const Step &step : m_scene.steps)
         plays += step.timed();

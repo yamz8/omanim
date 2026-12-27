@@ -389,6 +389,38 @@ private slots:
         QVERIFY(app.said.last()[0].toString().contains("out.gif"));
     }
 
+    void previewsKeepTheirOwnScriptAndFilm() {
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim"), cache = dir.filePath("cache");
+        // Stand in for the renderer with a film that identifies its script.
+        QVERIFY(write(command, "#!/bin/bash\nset -e\n"
+                               "while [[ $1 != --media_dir ]]; do shift; done\n"
+                               "mkdir -p \"$2\"\ncp \"${@: -2:1}\" \"$2/film.mp4\"\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim first(nullptr, command, cache), second(nullptr, command, cache);
+        QSignalSpy one(&first, &Manim::previewReady), two(&second, &Manim::previewReady);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = dir.path();
+        job.source = "first";
+        first.render(job);
+        job.source = "other";
+        second.render(job);
+        QTRY_COMPARE(one.size(), 1);
+        QTRY_COMPARE(two.size(), 1);
+        const QString preview = one.first().first().toString();
+        QCOMPARE(read(preview), QByteArray("first"));
+        QCOMPARE(read(two.first().first().toString()), QByteArray("other"));
+
+        // A later export in the second window must leave the first preview playable.
+        QSignalSpy exported(&second, &Manim::exported);
+        job.output = dir.filePath("out.mp4");
+        second.render(job);
+        QTRY_COMPARE(exported.size(), 1);
+        QCOMPARE(read(job.output), QByteArray("other"));
+        QCOMPARE(read(preview), QByteArray("first"));
+    }
+
     void saysWhatManimSaid() {
         App app(false);
         QSignalSpy failed(&app.manim, &Manim::failed);
@@ -411,6 +443,33 @@ private slots:
         // The circle's edge, a unit right of the middle, in Manim's red.
         QCOMPARE(image.pixelColor(960 + 135, 540), QColor("#FC6255"));
         QCOMPARE(image.pixelColor(960, 540), QColor(Qt::black));
+    }
+
+    void neverExportsOverTheSource() {
+        App app;
+        const QString path = app.dir.filePath("scene.py");
+        const QString alias = app.dir.filePath("scene.png");
+        QVERIFY(write(path, demo));
+        QVERIFY(QFile::link(path, alias));
+        QCOMPARE(Cli::run({"frame", path, "-o", alias}), 1);
+        QCOMPARE(read(path), demo);
+        app.backend.open(path);
+        app.picker.answer = alias;
+        app.backend.exportDialog("png", "h");
+        QVERIFY(!app.manim.running());
+        QVERIFY(!app.said.isEmpty());
+        QCOMPARE(read(path), demo);
+    }
+
+    void commandsRejectInvalidInput() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("scene.py"), output = dir.filePath("out.png");
+        QVERIFY(write(path, demo + "# caf\xe9\n"));
+        QCOMPARE(Cli::run({"check", path}), 1);
+        QVERIFY(write(path, demo));
+        for (const QString &time : QStringList{"nan", "inf", "-1"})
+            QCOMPARE(Cli::run({"frame", path, "--at", time, "-o", output}), 1);
+        QVERIFY(!QFileInfo::exists(output));
     }
 
     // A scene on disk, opened.

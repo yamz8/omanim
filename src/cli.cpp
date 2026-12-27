@@ -67,7 +67,7 @@ Options parse(const QStringList &arguments) {
         } else if (argument == "--at") {
             bool ok = false;
             options.at = value().toDouble(&ok);
-            if (options.error.isEmpty() && (!ok || options.at < 0))
+            if (options.error.isEmpty() && (!ok || !qIsFinite(options.at) || options.at < 0))
                 options.error = "--at needs a number of seconds";
         } else if (argument.startsWith('-')) {
             options.error = "unknown option " + argument;
@@ -209,9 +209,17 @@ int Cli::run(const QStringList &arguments) {
     if (!options.error.isEmpty())
         return fail(options.error);
     QFile file(options.file);
-    if (!file.open(QIODevice::ReadOnly))
+    if (!QFileInfo(file).isFile() || !file.open(QIODevice::ReadOnly))
         return fail("can't open " + options.file);
-    const QString source = QString::fromUtf8(file.readAll()).replace("\r\n", "\n");
+    // QSaveFile follows symbolic links, even when the suffix looks right.
+    if (command != "check" && !options.output.isEmpty() && QFileInfo(options.output) == QFileInfo(file))
+        return fail("the output would overwrite " + options.file);
+    const QByteArray bytes = file.readAll();
+    if (file.error() != QFileDevice::NoError)
+        return fail("can't read " + options.file);
+    if (!bytes.isValidUtf8())
+        return fail(options.file + " isn't UTF-8 text");
+    const QString source = QString::fromUtf8(bytes).replace("\r\n", "\n");
     const Scene scene = Scene::read(source, options.scene);
     if (!scene.problem.message.isEmpty())
         return fail(QString("line %1: %2").arg(scene.problem.line).arg(scene.problem.message));
