@@ -231,7 +231,8 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         const QString suffix = saving == Saving::Film ? m_exportFormat : "py";
         // The dialog has asked about replacing the name it was given, not one
         // with a suffix added here.
-        if (QFileInfo(path).suffix().compare(suffix, Qt::CaseInsensitive) != 0) {
+        const bool exactName = QFileInfo(path).suffix().compare(suffix, Qt::CaseInsensitive) == 0;
+        if (!exactName) {
             path += '.' + suffix;
             if (QFileInfo::exists(path)) {
                 emit said(tr("%1 already exists").arg(QFileInfo(path).fileName()));
@@ -241,7 +242,7 @@ Backend::Backend(Theme *theme, FilePicker *picker, Manim *manim, QObject *parent
         }
         if (saving == Saving::Film)
             renderTo(path, m_exportFormat, m_exportQuality);
-        else if (!write(path, saving == Saving::Replace))
+        else if (!write(path, saving == Saving::Scene && exactName))
             emit saveDismissed();
     });
     connect(picker, &FilePicker::cancelled, this, [this] {
@@ -1766,16 +1767,13 @@ QByteArray Backend::sourceBytes() const {
 }
 
 // A replacement from another editor needs the same checks as the first open.
-bool Backend::readScene(const QString &path, QByteArray *bytes) {
-    if (!readFile(path, bytes)) {
-        emit said(tr("Can't open %1").arg(QFileInfo(path).fileName()));
-        return false;
-    }
-    if (!bytes->isValidUtf8()) {
-        emit said(tr("%1 isn't UTF-8 text").arg(QFileInfo(path).fileName()));
-        return false;
-    }
-    return true;
+bool Backend::readScene(const QString &path, QByteArray *bytes, bool reportError) {
+    const bool read = readFile(path, bytes);
+    if (read && bytes->isValidUtf8())
+        return true;
+    if (reportError)
+        emit said((read ? tr("%1 isn't UTF-8 text") : tr("Can't open %1")).arg(QFileInfo(path).fileName()));
+    return false;
 }
 
 void Backend::open(const QString &path) {
@@ -1821,11 +1819,15 @@ bool Backend::write(const QString &path, bool replaceConfirmed) {
     const QFileInfo info(path);
     const QString target = info.exists() ? info.canonicalFilePath() : path;
     // The disk may have changed a moment ago, before the watcher said so.
-    if (!replaceConfirmed && path == m_path && info.exists()) {
+    if (path == m_path && info.exists()) {
         QByteArray now;
-        if (!readScene(target, &now))
-            return false;
-        if (now != m_onDisk) {
+        // The portal can authorize replacing a file we can't read. When we
+        // can compare versions, even Save As must respect external changes.
+        const bool canReplace = replaceConfirmed && info.isFile();
+        if (!readScene(target, &now, !canReplace)) {
+            if (!canReplace)
+                return false;
+        } else if (now != m_onDisk) {
             reconcile(now);
             return false;
         }
@@ -1919,8 +1921,7 @@ void Backend::keepMine() {
         QByteArray bytes;
         if (!readScene(m_path, &bytes)) {
             // Only the portal can confirm replacing a file we couldn't check.
-            m_saving = Saving::Replace;
-            m_picker->save(m_path, tr("Save scene"));
+            saveAs();
             return;
         }
         rememberDisk(bytes);

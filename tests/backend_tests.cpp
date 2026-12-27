@@ -222,6 +222,59 @@ private slots:
         QCOMPARE(read(path), app.backend.source().toUtf8());
     }
 
+    void saveAsCanReplaceAnUnreadableFile_data() {
+        QTest::addColumn<QByteArray>("replacement");
+        QTest::addColumn<bool>("unreadable");
+        QTest::newRow("unreadable") << demo << true;
+        QTest::newRow("oversized") << QByteArray((4 << 20) + 1, 'x') << false;
+        QTest::newRow("invalid UTF-8") << QByteArray("# caf\xe9\n") << false;
+    }
+
+    void saveAsCanReplaceAnUnreadableFile() {
+        QFETCH(QByteArray, replacement);
+        QFETCH(bool, unreadable);
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        QVERIFY(write(path, replacement));
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.backend.save();
+        QVERIFY(app.backend.dirty());
+        QVERIFY(!app.backend.conflict());
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), replacement);
+
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::WriteOwner));
+        app.said.clear();
+        app.picker.answer = path;
+        app.backend.saveAs();
+        QVERIFY(!app.backend.dirty());
+        QVERIFY(app.said.isEmpty());
+        if (unreadable)
+            QVERIFY(QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner));
+        QCOMPARE(read(path), app.backend.source().toUtf8());
+    }
+
+    void saveAsStillChecksReadableChanges() {
+        App app;
+        const QString path = app.dir.filePath("demo.py");
+        QVERIFY(write(path, demo));
+        app.backend.open(path);
+        app.backend.addWait();
+        const QByteArray theirs = demo + "# changed elsewhere\n";
+        QVERIFY(write(path, theirs));
+        app.picker.answer = path;
+        app.backend.saveAs();
+        QVERIFY(app.backend.conflict());
+        QVERIFY(app.backend.dirty());
+        QCOMPARE(read(path), theirs);
+    }
+
     void refusesToOverwriteAnOversizedReplacement() {
         App app;
         const QString path = app.dir.filePath("demo.py");

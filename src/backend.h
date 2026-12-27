@@ -209,7 +209,7 @@ private:
     bool editable();
     QByteArray sourceBytes() const;
     void rememberDisk(const QByteArray &bytes);
-    bool readScene(const QString &path, QByteArray *bytes);
+    bool readScene(const QString &path, QByteArray *bytes, bool reportError = true);
     void load(const QString &path, const QByteArray &bytes);
     void replaceText(const QByteArray &bytes);
     void setText(const QString &text);
@@ -311,7 +311,7 @@ private:
     int m_undoSteps = 0;
     bool m_applying = false;
 
-    enum class Saving { Nothing, Scene, Replace, Film };
+    enum class Saving { Nothing, Scene, Film };
     Saving m_saving = Saving::Nothing;
     QString m_exportFormat, m_exportQuality;
 };
