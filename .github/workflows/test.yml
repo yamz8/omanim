@@ -24,11 +24,27 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install the package's dependencies
-        # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+          recipe="$RUNNER_TEMP/PKGBUILD"
+          url="https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD"
+          status=$(curl -sSL --retry 3 -o "$recipe" -w '%{http_code}' "$url")
+          case "$status" in
+            200)
+              source "$recipe"
+              deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+              ;;
+            404)
+              # Remove this fallback once omacom/omarchy-pkgs#6822 lands.
+              echo "Omanim is not packaged yet. Using the pending recipe's dependencies."
+              deps=(hicolor-icon-theme qt6-base qt6-declarative qt6-multimedia
+                    qt6-multimedia-ffmpeg qt6-svg qt6-wayland typst xdg-desktop-portal
+                    gcc make ttf-dejavu)
+              ;;
+            *)
+              echo "::error::Could not download the package recipe (HTTP $status)"
+              exit 1
+              ;;
+          esac
           pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
 
       - name: Set up a user and a locale like a desktop's
