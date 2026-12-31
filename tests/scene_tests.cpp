@@ -1,5 +1,6 @@
 #include <QtTest>
 
+#include "colors.h"
 #include "edits.h"
 #include "equations.h"
 #include "scene.h"
@@ -103,7 +104,7 @@ private slots:
         // Each of these is blank in Manim's film.
         for (const char *function : {"1 / x", "np.log(x)", "np.sqrt(x)", "x**0.5", "np.arcsin(x)", "open(x)", "missing(x) + 1"})
             QVERIFY2(!Scene::read(scene(QString("a = Axes(x_range=[-5, 5])\ng = a.plot(lambda x: %1)").arg(function))).steps[1].understood, function);
-        for (const char *graph : {"np.sqrt(x), x_range=[0, 5]", "np.log(x), x_range=[0.01, 5]", "1 / x, x_range=[-4.55, 5]", "np.tan(x)"})
+        for (const char *graph : {"np.sqrt(x), x_range=[0, 5]", "np.log(x), x_range=[0.01, 5]", "1 / x, x_range=[0.05, 5]", "np.tan(x)"})
             QVERIFY2(Scene::read(scene(QString("a = Axes(x_range=[-5, 5])\ng = a.plot(lambda x: %1)").arg(graph))).steps[1].understood, graph);
         QVERIFY(!Scene::read(scene("d = Axes(x_range=[0, 1e9, 1e-9])")).steps[0].understood);
     }
@@ -232,6 +233,45 @@ private slots:
         QVERIFY(!s.steps.last().understood);
         const Scene ok = Scene::read(scene("a = Square()\nself.play(FadeIn(a, shift=UP))"));
         QVERIFY(ok.steps.last().understood);
+    }
+
+    void samplesAGraphAsManimDoes() {
+        const Scene s = Scene::read(scene("a = Axes(x_range=[-1, 1, 1])\ng = a.plot(lambda x: x ** 2)"));
+        QVERIFY(s.steps[1].understood);
+        // 0.01 over [-1, 1] is 200 intervals. The old tick/10 spacing was 20.
+        QVERIFY(s.at(0).objects.value("g").parts[0].path.elementCount() > 100);
+    }
+
+    void aJoiningLineMayHaveNoLength() {
+        const Scene s = Scene::read(scene("a = Dot()\nb = Dot()\nline = Line()\n"
+                                          "line.add_updater(lambda m: m.put_start_and_end_on(a.get_center(), b.get_center()), call_updater=True)\n"
+                                          "self.add(a, b, line)\n"
+                                          "self.play(a.animate.move_to([1, 0, 0]))"));
+        QVERIFY(s.steps.last().understood);
+        QVERIFY(near(center(s, "a", s.duration), {1, 0}));
+    }
+
+    void colorsAxesAndEndsAnArrowAtItsTip() {
+        const Scene axes = Scene::read(scene("a = Axes(color=BLUE)"));
+        QVERIFY(axes.steps[0].understood);
+        QCOMPARE(axes.at(0).objects.value("a").parts[0].stroke, manimColor("BLUE"));
+        const Scene arrow = Scene::read(scene("a = Arrow([0, 0, 0], [2, 0, 0], buff=0)\nd = Dot(a.get_end())"));
+        QVERIFY(arrow.understoodSteps() == arrow.steps.size());
+        QVERIFY(near(center(arrow, "d", 0), {2, 0}));
+    }
+
+    void scalesAnArrowAboutAPointAndTurnsAboutItsCenter() {
+        const Scene scaled = Scene::read(scene("a = Arrow(ORIGIN, RIGHT, buff=0)\nself.play(a.animate.scale(2, about_point=ORIGIN))"));
+        QVERIFY(scaled.steps.last().understood);
+        const Object grown = scaled.at(scaled.duration).objects.value("a");
+        QVERIFY(grown.parts.size() == 2);
+        QVERIFY(near(QPointF(grown.parts[0].path.elementAt(0)), {0, 0}));
+        QVERIFY(near(QPointF(grown.parts[1].path.elementAt(0)), {2, 0}));
+        const Scene turned = Scene::read(scene("l = Line([0, 0, 0], [2, 0, 0])\nl.set_angle(PI / 2)"));
+        const QPainterPath path = turned.at(0).objects.value("l").parts[0].path;
+        const QPointF start = path.elementAt(0), end = path.elementAt(1);
+        QVERIFY(near((start + end) / 2, {1, 0}));
+        QVERIFY(qAbs(start.x() - end.x()) < 0.02);
     }
 
     void marksWhatOnlyManimShows() {

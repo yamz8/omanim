@@ -34,7 +34,8 @@ constexpr const char *usage = R"(omanim: build Manim animations by hand or in co
   --scene <name>      Which scene, when there are several
   -o, --output <file> What to write: .png for frame; .mp4, .gif, .mov or .png for render
   --at <seconds>      The moment to draw (the end by default)
-  --quality <l|m|h|k> 480p, 720p, 1080p (default) or 4K, for render
+  --quality <l|m|h|k> 480p, 720p, 1080p (default) or 4K. frame uses the same size
+  --fps <n>           Frame rate for render. The quality's own, if left out
   --json              Print the result as JSON
 )";
 
@@ -43,6 +44,7 @@ void print(FILE *to, const QString &text) { std::fputs((text + '\n').toUtf8().co
 struct Options {
     QString file, scene, output, quality = "h";
     double at = -1;
+    int fps = 0;
     bool json = false;
     QString error;
 };
@@ -67,6 +69,11 @@ Options parse(const QStringList &arguments) {
             options.quality = value();
             if (options.error.isEmpty() && !QStringList{"l", "m", "h", "k"}.contains(options.quality))
                 options.error = "--quality is l, m, h or k";
+        } else if (argument == "--fps") {
+            bool ok = false;
+            options.fps = value().toInt(&ok);
+            if (options.error.isEmpty() && (!ok || options.fps < 1 || options.fps > 240))
+                options.error = "--fps needs a frame rate from 1 to 240";
         } else if (argument == "--at") {
             bool ok = false;
             options.at = value().toDouble(&ok);
@@ -163,7 +170,12 @@ int frame(const Options &options, const QString &source, Scene scene) {
                         return fail(QString("line %1: %2").arg(step.line).arg(error));
     if (options.at > scene.duration + 1e-6)
         print(stderr, QString("omanim: %1 s is past the end (%2 s); drawing the end").arg(seconds(options.at), seconds(scene.duration)));
-    QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
+    // The same sizes Manim uses for l, m, h and k, so a frame can be the film's.
+    const QSize size = options.quality == "l" ? QSize(854, 480)
+                       : options.quality == "m" ? QSize(1280, 720)
+                       : options.quality == "k" ? QSize(3840, 2160)
+                                                : QSize(1920, 1080);
+    QImage image(size, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::black);
     QPainter painter(&image);
     paintWorld(painter, scene.at(options.at < 0 ? scene.duration : std::min(options.at, scene.duration)), QRectF(image.rect()));
@@ -201,6 +213,7 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     job.folder = QFileInfo(options.file).absolutePath();
     job.format = format;
     job.quality = options.quality;
+    job.fps = options.fps;
     job.output = QFileInfo(options.output).absoluteFilePath();
     manim.render(job);
     if (!done)

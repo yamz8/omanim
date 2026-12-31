@@ -587,7 +587,10 @@ public:
             if (isPath(object->kind) && !object->parts.isEmpty() && !object->parts[0].path.isEmpty()) {
                 if (method.text == "get_start")
                     return QPointF(object->parts[0].path.elementAt(0));
-                if (method.text == "get_end" && object->kind != "Arrow")
+                // An arrow's end is the tip, which is the head's first point, not the shaft.
+                if (method.text == "get_end" && object->kind == "Arrow" && object->parts.size() > 1 && !object->parts[1].path.isEmpty())
+                    return QPointF(object->parts[1].path.elementAt(0));
+                if (method.text == "get_end")
                     return object->parts[0].path.currentPosition();
             }
             if (method.text == "get_corner" && given.size() == 1)
@@ -702,10 +705,14 @@ public:
     // Axes and NumberPlane, line for line as Manim lays them out.
     void grid(Object &object, const Node &call) {
         const bool plane = object.kind == "NumberPlane";
-        static const QSet<QString> understood{"x_range", "y_range", "x_length", "y_length", "tips"};
+        static const QSet<QString> understood{"x_range", "y_range", "x_length", "y_length", "tips", "color"};
         for (int i = 1; i < call.children.size(); ++i)
             if (!call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword))
                 miss("unknown keyword " + call.children[i].keyword);
+        const QColor tint = color(call.argument("color"));
+        if (call.argument("color") && !tint.isValid())
+            miss("unknown color");
+        const QColor axisColor = tint.isValid() ? tint : QColor(Qt::white);
         const Range x = range(constructorArgument(call, "x_range"), plane ? Range{-frameWidth / 2, frameWidth / 2, 1} : Range{-7, 7, 1});
         const Range y = range(constructorArgument(call, "y_range"), plane ? Range{-frameHeight / 2, frameHeight / 2, 1} : Range{-4, 4, 1});
         const double width = std::max(0.01, numberOr(constructorArgument(call, "x_length"), plane ? x.to - x.from : 12));
@@ -755,10 +762,11 @@ public:
             auto place = [&](double value) { return map.map(across ? QPointF(value, other) : QPointF(other, value)); };
             const QPointF along = across ? QPointF(1, 0) : QPointF(0, 1), side = across ? QPointF(0, 1) : QPointF(1, 0);
             const QPointF end = place(range.to);
-            object.parts << stroke(place(range.from), tips ? end - along * 0.35 : end, 2);
+            object.parts << stroke(place(range.from), tips ? end - along * 0.35 : end, 2, axisColor);
             if (tips) {
                 Part tip;
                 tip.path = polygon({end, end - along * 0.35 + side * 0.175, end - along * 0.35 - side * 0.175});
+                tip.stroke = tip.fill = axisColor;
                 tip.strokeWidth = 2;
                 tip.fillOpacity = 1;
                 object.parts << tip;
@@ -768,7 +776,7 @@ public:
             const double origin = across ? cx : cy;
             for (const double at : marks(range))
                 if (std::abs(at - origin) > range.step * 1e-9 && !(tips && at > range.to - range.step * 1e-9))
-                    object.parts << stroke(place(at) - side * 0.1, place(at) + side * 0.1, 2);
+                    object.parts << stroke(place(at) - side * 0.1, place(at) + side * 0.1, 2, axisColor);
         };
         axis(true);
         axis(false);
@@ -784,9 +792,10 @@ public:
                 miss("unknown keyword " + call.children[i].keyword);
         const Node *given = constructorArgument(call, "x_range");
         Range over = range(given, {axes.range.x(), axes.range.y(), axes.step});
-        // Ten points to a tick, unless the graph's own range says how far apart.
+        // No step of its own: as fine as the ticks, and never coarser than
+        // Manim's 0.01. A coarser spline is a different curve.
         if (!given || given->children.size() < 3)
-            over.step = axes.step / 10;
+            over.step = std::min(axes.step / 10, 0.01);
         // A plot may span much more than its axes. Check the final spacing
         // and count by index, since adding a small step to a large x can stall.
         const double intervals = std::ceil((over.to - over.from) / over.step);
@@ -1014,14 +1023,15 @@ public:
     }
 
     // An arrow's head keeps its size as Manim scales it.
-    static void scaleArrow(Object &object, double factor) {
+    static void scaleArrow(Object &object, double factor, QPointF about) {
         Part &shaft = object.parts[0], &head = object.parts[1];
         if (shaft.path.isEmpty() || head.path.elementCount() < 3)
             return;
         const QPointF start = shaft.path.elementAt(0), end = head.path.elementAt(0);
         const QPointF base = (QPointF(head.path.elementAt(1)) + QPointF(head.path.elementAt(2))) / 2;
-        const QPointF middle = (start + end) / 2;
-        const QPointF from = middle + (start - middle) * factor, to = middle + (end - middle) * factor;
+        // The head keeps its size. The shaft grows about the given point, which
+        // is the center when none is written, so a tail at the origin stays there.
+        const QPointF from = about + (start - about) * factor, to = about + (end - about) * factor;
         head.path.translate(to - end);
         QPainterPath path(from);
         path.lineTo(to + base - end);
@@ -1070,9 +1080,8 @@ public:
             object.moveTo(method == "set_x" ? QPointF(value, box.center().y()) : QPointF(box.center().x(), value));
         } else if (method == "scale" && first) {
             const double factor = numberOr(first, 1);
-            unknown |= object.kind == "Arrow" && call.argument("about_point");
             if (object.kind == "Arrow" && object.parts.size() == 2 && !call.argument("scale_tips"))
-                scaleArrow(object, factor);
+                scaleArrow(object, factor, pointOr(call.argument("about_point"), object.center()));
             else
                 about(QTransform::fromScale(factor, factor));
         } else if (method == "stretch" && first && second) {
@@ -1160,17 +1169,24 @@ public:
             w.updaters.remove(object.name);
             w.unread.remove(object.name);
         } else if (method == "set_angle" && first && object.kind == "Line" && object.parts.size() == 1 && object.parts[0].path.elementCount() == 2) {
-            const QPointF start = object.parts[0].path.elementAt(0), way = QPointF(object.parts[0].path.elementAt(1)) - start;
+            const QPointF start = object.parts[0].path.elementAt(0), end = object.parts[0].path.elementAt(1);
+            const QPointF way = end - start, middle = (start + end) / 2;
             unknown |= call.children.size() != 2;
             const double by = numberOr(first, 0) - std::atan2(way.y(), way.x());
-            object.transform(QTransform::fromTranslate(-start.x(), -start.y()) * QTransform().rotateRadians(by) * QTransform::fromTranslate(start.x(), start.y()));
-        } else if (method == "put_start_and_end_on" && first && second && object.kind == "Line" && object.parts.size() == 1 && object.parts[0].path.elementCount() == 2) {
+            // Manim turns a line about its center, not its start.
+            object.transform(QTransform::fromTranslate(-middle.x(), -middle.y()) * QTransform().rotateRadians(by) * QTransform::fromTranslate(middle.x(), middle.y()));
+        } else if (method == "put_start_and_end_on" && first && second && object.kind == "Line" && object.parts.size() == 1 && !object.parts[0].path.isEmpty()) {
             const auto from = point(first), to = point(second);
-            // Without any length there is no way for it to turn.
-            unknown |= call.children.size() != 3 || !from || !to || *from == *to;
+            // A join that passes through zero length is still that join. Qt
+            // drops a line that doesn't move, which would leave nothing for
+            // the next update to replace, so the end is put back afterwards.
+            unknown |= call.children.size() != 3 || !from || !to;
             if (from && to) {
-                object.parts[0].path = QPainterPath(*from);
-                object.parts[0].path.lineTo(*to);
+                QPainterPath path(*from);
+                path.lineTo(*from == *to ? *from + QPointF(1, 0) : *to);
+                if (*from == *to && path.elementCount() > 1)
+                    path.setElementPositionAt(1, to->x(), to->y());
+                object.parts[0].path = path;
             }
         } else if (method == "set_opacity" && first) {
             for (Part &part : object.parts)
