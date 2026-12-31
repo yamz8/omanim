@@ -514,6 +514,18 @@ public:
             return value ? std::optional(node->text == "-" ? -*value : *value) : value;
         }
         case Node::Binary: {
+            const bool leftList = node->children[0].kind == Node::List;
+            const bool rightList = node->children[1].kind == Node::List;
+            // A list plus a list is a longer list in Python, and a list times a
+            // number repeats it. Adding them as points draws a scene that will not run.
+            if ((node->text == "+" || node->text == "-") && leftList && rightList) {
+                unknown = true;
+                return {};
+            }
+            if (node->text == "*" && (leftList || rightList)) {
+                unknown = true;
+                return {};
+            }
             const auto a = point(&node->children[0]), b = point(&node->children[1]);
             if (a && b && node->text == "+")
                 return *a + *b;
@@ -1329,8 +1341,13 @@ public:
     }
 
     void slide(Object &object, const Node &call, double way, double growth) {
-        if (const Node *shift = call.argument("shift"))
-            object.moveTo(object.center() + pointOr(shift, {}) * way);
+        if (const Node *shift = call.argument("shift")) {
+            // FadeIn multiplies the shift by -1. A list times -1 is empty, and Manim stops.
+            if (shift->kind == Node::List)
+                unknown = true;
+            else
+                object.moveTo(object.center() + pointOr(shift, {}) * way);
+        }
         if (const Node *scale = call.argument("scale")) {
             const double factor = 1 + (numberOr(scale, 1) - 1) * (1 - growth);
             const QPointF center = object.center();

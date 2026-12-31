@@ -73,8 +73,14 @@ void Manim::begin(const QString &program, const QStringList &arguments, const QS
     environment.insert("COLUMNS", "400");
     environment.insert("NO_COLOR", "1");
     environment.insert("PYTHONWARNINGS", "ignore");
-    const QString path = environment.value("PYTHONPATH");
-    environment.insert("PYTHONPATH", path.isEmpty() ? folder : folder + ':' + path);
+    // The run directory holds sitecustomize.py, which appends the scene folder
+    // after the standard library. The scene folder itself must not be on
+    // PYTHONPATH: that is searched before the standard library, so a bisect.py
+    // beside the scene would hide the real one.
+    if (m_run && m_run->isValid()) {
+        const QString path = environment.value("PYTHONPATH");
+        environment.insert("PYTHONPATH", path.isEmpty() ? m_run->path() : m_run->path() + ':' + path);
+    }
     m_process->setProcessEnvironment(environment);
     connect(m_process.get(), &QProcess::readyRead, this, &Manim::read);
     connect(m_process.get(), &QProcess::finished, this, [this](int code, QProcess::ExitStatus status) {
@@ -111,6 +117,29 @@ void Manim::render(const Job &job) {
         return;
     }
     const QString script = m_run->filePath("scene.py");
+    // sys.path[0] is this directory, so site.py imports this before the scene.
+    // Append the scene folder after the standard library, where a local import
+    // can find it and a name like bisect cannot hide the real one.
+    const QString sceneFolder = job.folder.isEmpty() ? QDir::homePath() : job.folder;
+    QString quoted;
+    quoted.reserve(sceneFolder.size() + 2);
+    quoted += '"';
+    for (const QChar c : sceneFolder) {
+        if (c == '\\' || c == '"')
+            quoted += '\\';
+        if (c == '\n')
+            quoted += "\\n";
+        else
+            quoted += c;
+    }
+    quoted += '"';
+    QSaveFile hook(m_run->filePath("sitecustomize.py"));
+    hook.setDirectWriteFallback(false);
+    const QByteArray hookBody = "import sys\nsys.path.append(" + quoted.toUtf8() + ")\n";
+    if (!hook.open(QIODevice::WriteOnly) || hook.write(hookBody) < 0 || !hook.commit()) {
+        fail(tr("Can't write to %1").arg(m_run->path()));
+        return;
+    }
     QSaveFile file(script);
     file.setDirectWriteFallback(false);
     if (!file.open(QIODevice::WriteOnly) || file.write(job.source.toUtf8()) < 0 || !file.commit()) {
@@ -188,15 +217,23 @@ void Manim::fail(const QString &message) {
 // The line of a Python traceback that says what it was.
 QString Manim::explain() const {
     static const QRegularExpression error("^(\\w*(?:Error|Exception|Interrupt|NotFound)\\w*:.*)$");
-    QString found;
-    for (const QString &line : m_log.split('\n'))
-        if (const auto match = error.match(line.trimmed()); match.hasMatch())
+    // The scene is copied to scene.py unchanged, so this line is the user's.
+    static const QRegularExpression where("File \".*scene\\.py\", line (\\d+)");
+    QString found, line;
+    for (const QString &each : m_log.split('\n')) {
+        const QString trimmed = each.trimmed();
+        if (const auto at = where.match(trimmed); at.hasMatch())
+            line = at.captured(1);
+        if (const auto match = error.match(trimmed); match.hasMatch())
             found = match.captured(1).trimmed();
+    }
     if (found.contains("'typst' Python package"))
         return tr("Manim needs the typst package for equations: uv tool install --with typst manim");
     if (found.contains("latex", Qt::CaseInsensitive) || m_log.contains("No such file or directory: 'latex'"))
         return tr("This scene uses LaTeX, which isn't installed. An Equation needs only Typst.");
-    return found.isEmpty() ? tr("Manim stopped without saying why") : found;
+    if (found.isEmpty())
+        return tr("Manim stopped without saying why");
+    return line.isEmpty() ? found : QString("line %1: %2").arg(line, found);
 }
 
 void Manim::finished(bool ok) {

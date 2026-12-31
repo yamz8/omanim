@@ -9,7 +9,7 @@ A scene is an ordinary Manim Community `.py` file. Write or edit it as text, the
 
 - `omanim check scene.py --json` lists its scenes and its steps with their times. A step with `"onCanvas": false` uses something only Manim can draw; it still renders.
 - `omanim frame scene.py --at 2.5 -o frame.png` draws one moment at once, without Manim. Look at the picture before rendering.
-- `omanim render scene.py -o film.mp4 --quality l` renders with Manim, which runs the file's Python. Leave `--quality` out for 1080p. `.gif`, `.mov` (transparent) and `.png` (the last frame) work too.
+- `omanim render scene.py -o film.mp4 --quality l` renders with Manim, which runs the file's Python. Leave `--quality` out for 1080p. `.gif`, `.mov` (transparent) and `.png` (the last frame) work too. A failure prints the traceback and `line N: Error: ...`. The scene folder is not put ahead of the standard library; a local import still works. Do not add two lists (`[1, 0, 0] + [0, 1, 0]` concatenates). Use `np.array`, or add a list to a point such as `dot.get_center()`. `FadeIn(..., shift=)` needs `UP` or `np.array([...])`, not a list.
 
 Each exits 0, or 1 with the reason on stderr. `--scene Name` picks one of several scenes.
 

@@ -624,6 +624,65 @@ private slots:
         QCOMPARE(read(preview), QByteArray("first"));
     }
 
+    void renderNamesTheLineAndDoesNotShadow() {
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim"), cache = dir.filePath("cache");
+        const QString sceneDir = dir.filePath("my scene");
+        QVERIFY(QDir().mkpath(sceneDir));
+        QVERIFY(write(command, "#!/bin/bash\nset -e\n"
+                               "script=\"${@: -2:1}\"\n"
+                               "run=$(dirname \"$script\")\n"
+                               "printf '%s' \"$PYTHONPATH\" > \"$(dirname \"$0\")/pythonpath\"\n"
+                               "cp \"$run/sitecustomize.py\" \"$(dirname \"$0\")/hook.py\"\n"
+                               "echo 'Traceback (most recent call last):'\n"
+                               "echo '  File \"/cache/run/scene.py\", line 5, in construct'\n"
+                               "echo \"NameError: name 'missing' is not defined\"\n"
+                               "exit 1\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim manim(nullptr, command, cache);
+        QSignalSpy failed(&manim, &Manim::failed);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = sceneDir;
+        job.source = "from manim import *\n";
+        job.output = dir.filePath("out.mp4");
+        manim.render(job);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(manim.error(), QString("line 5: NameError: name 'missing' is not defined"));
+        QVERIFY(manim.log().contains("Traceback"));
+        const QString pythonPath = QString::fromUtf8(read(dir.filePath("pythonpath")));
+        QVERIFY2(!pythonPath.split(':').contains(sceneDir), qPrintable(pythonPath));
+        const QString hook = QString::fromUtf8(read(dir.filePath("hook.py")));
+        QVERIFY(hook.contains("sys.path.append("));
+        QVERIFY(hook.contains(sceneDir));
+        QVERIFY(hook.contains("\""));
+    }
+
+    void renderPrintsTheTraceback() {
+        QTemporaryDir dir;
+        const QString fake = dir.filePath("manim");
+        QVERIFY(write(fake, "#!/bin/bash\n"
+                            "echo 'Traceback (most recent call last):'\n"
+                            "echo '  File \"/tmp/run/scene.py\", line 4, in construct'\n"
+                            "echo 'ValueError: nope'\n"
+                            "exit 1\n"));
+        QVERIFY(QFile::setPermissions(fake, QFile::ReadOwner | QFile::ExeOwner));
+        QVERIFY(write(dir.filePath("scene.py"), demo));
+        auto env = QProcessEnvironment::systemEnvironment();
+        env.insert("OMANIM_MANIM", fake);
+        env.insert("XDG_CACHE_HOME", dir.filePath("cache"));
+        QProcess command;
+        command.setProcessEnvironment(env);
+        command.setProgram(QCoreApplication::applicationDirPath() + "/omanim");
+        command.setArguments({"render", dir.filePath("scene.py"), "-o", dir.filePath("out.mp4")});
+        command.start();
+        QVERIFY(command.waitForFinished(15000));
+        QCOMPARE(command.exitCode(), 1);
+        const QString err = QString::fromUtf8(command.readAllStandardError());
+        QVERIFY2(err.contains("Traceback"), qPrintable(err));
+        QVERIFY(err.contains("line 4: ValueError: nope"));
+    }
+
     void saysWhatManimSaid() {
         App app(false);
         QSignalSpy failed(&app.manim, &Manim::failed);

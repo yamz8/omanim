@@ -182,8 +182,12 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     manim.render(job);
     if (!done)
         loop.exec();
-    if (!done)
+    if (!done) {
+        const QString trace = manim.log().trimmed();
+        if (!manim.running() && !trace.isEmpty())
+            print(stderr, trace);
         return fail(manim.running() ? QStringLiteral("render interrupted") : manim.error());
+    }
     print(stdout, options.json ? QString::fromUtf8(QJsonDocument(QJsonObject{{"output", options.output}}).toJson(QJsonDocument::Compact)) : options.output);
     return 0;
 }

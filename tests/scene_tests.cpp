@@ -169,6 +169,25 @@ private slots:
         QVERIFY(Editor(turned, t).resize("r", 2, 1, 0, false).applied(turned).contains("width=4, height=2)"));
     }
 
+    void doesNotAddListsAsPoints() {
+        const Scene bad = Scene::read(scene("d = Dot().move_to([1, 0, 0] + [0, 1, 0])"));
+        QVERIFY(!bad.steps[0].understood);
+        const Scene good = Scene::read(scene("d = Dot().move_to(np.array([1, 0, 0]) + np.array([0, 1, 0]))"));
+        QVERIFY(good.steps[0].understood);
+        QVERIFY(near(center(good, "d", 0), {1, 1}));
+        // A point plus a list is what Manim runs, and what the skill shows.
+        const Scene label = Scene::read(scene("d = Dot([1, 0, 0])\nl = Dot().move_to(d.get_center() + [0, 1, 0])"));
+        QVERIFY(label.understoodSteps() == label.steps.size());
+        QVERIFY(near(center(label, "l", 0), {1, 1}));
+    }
+
+    void doesNotTrustAListAsAFadeShift() {
+        const Scene s = Scene::read(scene("a = Square()\nself.play(FadeIn(a, shift=[0.28, 0.21, 0]))"));
+        QVERIFY(!s.steps.last().understood);
+        const Scene ok = Scene::read(scene("a = Square()\nself.play(FadeIn(a, shift=UP))"));
+        QVERIFY(ok.steps.last().understood);
+    }
+
     void marksWhatOnlyManimShows() {
         const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = ThreeDAxes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
         QCOMPARE(s.steps.size(), 5);
