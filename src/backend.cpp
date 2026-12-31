@@ -568,7 +568,8 @@ QVariantMap Backend::properties() const {
     static const QHash<QString, QStringList> own{
         {"Circle", {"radius"}},   {"Dot", {"radius"}},        {"Square", {"side_length"}},      {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"n", "outer_radius"}}, {"Text", {"text", "font_size"}}, {"MathTypst", {"math_expression", "font_size"}},
-        {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}},
+        {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}}, {"Vector", {}},
+        {"Polygon", {}}, {"Arc", {"radius", "start_angle", "angle"}},
         {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function", "x_range"}},
     };
     static const QHash<QString, QString> ranges{{"Axesx_range", "-7, 7, 1"}, {"Axesy_range", "-4, 4, 1"},
@@ -576,7 +577,7 @@ QVariantMap Backend::properties() const {
     QStringList keys = own.value(object.kind);
     const bool words = object.kind == "Text" || object.kind == "MathTypst";
     const bool grid = isGrid(object.kind);
-    if (!words && !grid && object.kind != "Dot" && object.kind != "Line" && object.kind != "Arrow" && object.kind != "plot")
+    if (!words && !grid && object.kind != "Dot" && object.kind != "Line" && object.kind != "Arrow" && object.kind != "Vector" && object.kind != "plot")
         keys << "fill_opacity";
     if (!words && !grid && object.kind != "Dot")
         keys << "stroke_width";

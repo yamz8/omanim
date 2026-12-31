@@ -56,6 +56,21 @@ QPainterPath ring(QPointF center, double across, double up) {
     return path;
 }
 
+// An arc in Manim's sense: start_angle from the positive x-axis, angle swept
+// counterclockwise, y up. Divided like the circle, so a point can ride it.
+QPainterPath arcPath(QPointF center, double radius, double start, double sweep) {
+    const int curves = std::clamp(int(std::ceil(std::abs(sweep) / (pi / 4))), 1, 64);
+    const double step = sweep / curves;
+    auto at = [&](double angle) { return center + radius * QPointF(std::cos(angle), std::sin(angle)); };
+    auto along = [&](double angle) { return radius * step / 3 * QPointF(-std::sin(angle), std::cos(angle)); };
+    QPainterPath path(at(start));
+    for (int i = 0; i < curves; ++i) {
+        const double from = start + i * step, to = start + (i + 1) * step;
+        path.cubicTo(at(from) + along(from), at(to) - along(to), at(to));
+    }
+    return path;
+}
+
 struct Curve {
     QPointF points[4];
     double length = 0;
@@ -587,10 +602,11 @@ public:
             if (isPath(object->kind) && !object->parts.isEmpty() && !object->parts[0].path.isEmpty()) {
                 if (method.text == "get_start")
                     return QPointF(object->parts[0].path.elementAt(0));
-                // An arrow's end is the tip, which is the head's first point, not the shaft.
-                if (method.text == "get_end" && object->kind == "Arrow" && object->parts.size() > 1 && !object->parts[1].path.isEmpty())
+                // An arrow's end is the tip, the head's first point, not the shaft.
+                if (method.text == "get_end" && (object->kind == "Arrow" || object->kind == "Vector") && object->parts.size() > 1
+                    && !object->parts[1].path.isEmpty())
                     return QPointF(object->parts[1].path.elementAt(0));
-                if (method.text == "get_end")
+                if (method.text == "get_end" && object->kind != "Arrow" && object->kind != "Vector")
                     return object->parts[0].path.currentPosition();
             }
             if (method.text == "get_corner" && given.size() == 1)
@@ -838,13 +854,14 @@ public:
             "color",        "stroke_color", "fill_color", "stroke_width", "stroke_opacity", "fill_opacity", "radius",
             "side_length",  "width",        "height",     "font_size",    "text",           "start",        "end",
             "buff",         "point",        "n",          "outer_radius", "math_expression", "font",        "weight",
-            "slant",
+            "slant",        "start_angle",  "angle",      "arc_center",   "direction",
         };
+        const bool polygonPoints = kind == "Polygon";
         const QStringList places = positionalNames(kind);
         for (int i = 1, place = 0; i < call.children.size(); ++i) {
             const Node &child = call.children[i];
             if (child.keyword.isEmpty())
-                unknown |= place++ >= places.size();
+                unknown |= !polygonPoints && place++ >= places.size();
             else if (!understood.contains(child.keyword))
                 miss("unknown keyword " + child.keyword);
         }
@@ -875,10 +892,30 @@ public:
             for (int i = 0; i < 2 * n; ++i)
                 corners << (i % 2 ? inner : outer) * QPointF(std::cos(pi / 2 + i * pi / n), std::sin(pi / 2 + i * pi / n));
             part.path = polygon(corners);
-        } else if (kind == "Line" || kind == "Arrow") {
+        } else if (kind == "Line" || kind == "Arrow" || kind == "Vector") {
             object.arrowWidth = numberOr(argument("stroke_width"), 6);
-            object.parts = line(kind == "Arrow", pointOr(argument("start"), {-1, 0}), pointOr(argument("end"), {1, 0}),
-                                numberOr(argument("buff"), kind == "Arrow" ? 0.25 : 0), numberOr(argument("stroke_width"), kind == "Arrow" ? 6 : 4));
+            const bool arrow = kind != "Line";
+            const QPointF start = kind == "Vector" ? QPointF() : pointOr(argument("start"), {-1, 0});
+            const QPointF end = kind == "Vector" ? pointOr(argument("direction"), {1, 0}) : pointOr(argument("end"), {1, 0});
+            object.parts = line(arrow, start, end, numberOr(argument("buff"), kind == "Arrow" ? 0.25 : 0),
+                                numberOr(argument("stroke_width"), arrow ? 6 : 4));
+        } else if (kind == "Polygon") {
+            QList<QPointF> corners;
+            for (const Node *each : call.positional()) {
+                const auto at = point(each);
+                unknown |= !at;
+                if (at)
+                    corners << *at;
+            }
+            unknown |= corners.size() < 3;
+            if (corners.size() >= 3)
+                part.path = polygon(corners);
+        } else if (kind == "Arc") {
+            const double radius = std::max(0.0, numberOr(argument("radius"), 1));
+            const double start = numberOr(argument("start_angle"), 0);
+            const double sweep = numberOr(argument("angle"), pi / 2);
+            unknown |= radius == 0 || sweep == 0;
+            part.path = arcPath(pointOr(argument("arc_center"), {}), radius, start, sweep);
         } else if (kind == "Text") {
             object.parts = letters(argument("text"), argument("font"), argument("weight"), argument("slant"));
         } else {
@@ -906,7 +943,7 @@ public:
             each.stroke = paint("stroke_color", color);
             each.fill = paint("fill_color", color);
             // A line's own width is already set, and its arrowhead has none.
-            if (kind != "Line" && kind != "Arrow") {
+            if (kind != "Line" && kind != "Arrow" && kind != "Vector") {
                 each.strokeWidth = numberOr(argument("stroke_width"), solid ? 0 : 4);
                 each.fillOpacity = numberOr(argument("fill_opacity"), solid ? 1 : 0);
             }
@@ -1080,7 +1117,8 @@ public:
             object.moveTo(method == "set_x" ? QPointF(value, box.center().y()) : QPointF(box.center().x(), value));
         } else if (method == "scale" && first) {
             const double factor = numberOr(first, 1);
-            if (object.kind == "Arrow" && object.parts.size() == 2 && !call.argument("scale_tips"))
+            const bool arrow = object.kind == "Arrow" || object.kind == "Vector";
+            if (arrow && object.parts.size() == 2 && !call.argument("scale_tips"))
                 scaleArrow(object, factor, pointOr(call.argument("about_point"), object.center()));
             else
                 about(QTransform::fromScale(factor, factor));
@@ -1729,6 +1767,9 @@ QStringList positionalNames(const QString &kind) {
         {"Star", {"n"}},
         {"Line", {"start", "end", "buff"}},
         {"Arrow", {"start", "end"}},
+        {"Vector", {"direction"}},
+        {"Polygon", {}},
+        {"Arc", {"radius", "start_angle", "angle"}},
         {"Text", {"text"}},
         {"MathTypst", {"math_expression"}},
         {"Axes", {"x_range", "y_range", "x_length", "y_length"}},
@@ -1739,8 +1780,8 @@ QStringList positionalNames(const QString &kind) {
 }
 
 bool isKnownKind(const QString &kind) {
-    static const QSet<QString> kinds{"Circle", "Dot",  "Ellipse", "Square", "Rectangle", "Triangle",
-                                     "Star",   "Line", "Arrow",   "Text",   "MathTypst", "Axes",     "NumberPlane", "plot"};
+    static const QSet<QString> kinds{"Circle", "Dot",  "Ellipse", "Square", "Rectangle", "Triangle", "Star",
+                                     "Line",   "Arrow", "Vector", "Polygon", "Arc", "Text", "MathTypst", "Axes", "NumberPlane", "plot"};
     return kinds.contains(kind);
 }
 
@@ -1822,11 +1863,11 @@ bool returns(const Step &step, const Animation &animation) {
 std::optional<QPointF> pointIn(World world, const Node &node) { return Runner(world).point(&node); }
 
 bool isLoop(const QString &kind) {
-    static const QSet<QString> kinds{"Circle", "Ellipse", "Square", "Rectangle", "Triangle", "Star"};
+    static const QSet<QString> kinds{"Circle", "Ellipse", "Square", "Rectangle", "Triangle", "Star", "Polygon"};
     return kinds.contains(kind);
 }
 
-bool isPath(const QString &kind) { return isLoop(kind) || kind == "Line" || kind == "Arrow" || kind == "plot"; }
+bool isPath(const QString &kind) { return isLoop(kind) || kind == "Line" || kind == "Arrow" || kind == "Vector" || kind == "Arc" || kind == "plot"; }
 
 // Where along a path this goes from below zero to above it, or back.
 static QList<QPointF> crossings(const QPainterPath &path, const std::function<double(QPointF)> &value) {

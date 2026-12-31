@@ -284,6 +284,26 @@ private slots:
         QVERIFY(!s.at(0).shown.contains("circle"));
     }
 
+    void drawsAPolygonAnArcAndAVector() {
+        const Scene triangle = Scene::read(scene("t = Polygon([0, 0, 0], [3, 0, 0], [0, 4, 0], fill_opacity=0.5, color=BLUE)"));
+        QVERIFY(triangle.steps[0].understood);
+        const QRectF box = triangle.at(0).objects.value("t").bounds();
+        QVERIFY(qAbs(box.width() - 3) < 0.01);
+        QVERIFY(qAbs(box.height() - 4) < 0.01);
+        QCOMPARE(triangle.at(0).objects.value("t").parts[0].fill, manimColor("BLUE"));
+        QVERIFY(!Scene::read(scene("t = Polygon([0, 0, 0], [1, 0, 0])")).steps[0].understood);
+
+        const Scene arc = Scene::read(scene("a = Arc(radius=1, start_angle=0, angle=PI / 2)\nd = Dot(a.get_start())\nself.play(MoveAlongPath(d, a))"));
+        QVERIFY(arc.understoodSteps() == arc.steps.size());
+        const QPainterPath path = arc.at(0).objects.value("a").parts[0].path;
+        QVERIFY(near(QPointF(path.elementAt(0)), {1, 0}));
+        QVERIFY(near(path.currentPosition(), {0, 1}));
+
+        const Scene vector = Scene::read(scene("v = Vector([2, 0, 0])\nd = Dot(v.get_end())"));
+        QVERIFY(vector.understoodSteps() == vector.steps.size());
+        QVERIFY(near(center(vector, "d", 0), {2, 0}));
+    }
+
     void marksWhatOnlyManimShows() {
         const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = ThreeDAxes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
         QCOMPARE(s.steps.size(), 5);

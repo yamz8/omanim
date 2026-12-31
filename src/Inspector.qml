@@ -20,13 +20,14 @@ Item {
     readonly property var kinds: ({
         Circle: qsTr("Circle"), Dot: qsTr("Dot"), Ellipse: qsTr("Ellipse"), Square: qsTr("Square"),
         Rectangle: qsTr("Rectangle"), Triangle: qsTr("Triangle"), Star: qsTr("Star"), Line: qsTr("Line"),
+        Polygon: qsTr("Polygon"), Arc: qsTr("Arc"), Vector: qsTr("Vector"),
         Arrow: qsTr("Arrow"), Axes: qsTr("Axes"), NumberPlane: qsTr("Number plane"), plot: qsTr("Graph"), Text: qsTr("Text"), MathTypst: qsTr("Equation")
     })
     readonly property var names: ({
         radius: qsTr("Radius"), side_length: qsTr("Side"), width: qsTr("Width"), height: qsTr("Height"),
         n: qsTr("Points"), outer_radius: qsTr("Radius"), font_size: qsTr("Size"), fill_opacity: qsTr("Fill"),
         stroke_width: qsTr("Outline"), x_range: qsTr("X range"), y_range: qsTr("Y range"), x_length: qsTr("Width"),
-        y_length: qsTr("Height"), function: qsTr("Function of x"), angle: qsTr("Angle")
+        y_length: qsTr("Height"), function: qsTr("Function of x"), angle: qsTr("Angle"), start_angle: qsTr("Start")
     })
     readonly property var effects: ["Create", "Write", "FadeIn", "GrowFromCenter", "SpinInFromNothing", "Indicate", "Rotate",
                                     "Uncreate", "Unwrite", "FadeOut", "ShrinkToCenter"]
