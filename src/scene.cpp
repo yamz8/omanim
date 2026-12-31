@@ -1997,16 +1997,38 @@ Scene Scene::read(const QString &source, const QString &wanted, int place) {
     return scene;
 }
 
-World Scene::at(double time) const {
+void Scene::playAll() const {
+    if (!m_played.isEmpty() || steps.isEmpty())
+        return;
     World world;
     Runner runner(world);
+    m_played.reserve(steps.size());
     for (const Step &step : steps) {
+        runner.run(step, step.duration);
+        m_played << Played{world, runner.unknown, runner.stale};
+    }
+}
+
+World Scene::at(double time) const {
+    playAll();
+    World world;
+    bool unknown = false, stale = false;
+    for (int i = 0; i < steps.size(); ++i) {
+        const Step &step = steps[i];
         // At the very start of a step nothing of it has happened yet.
         if (step.timed() && time <= step.begin + 1e-9)
             break;
+        if (!(step.timed() && time < step.finish())) {
+            world = m_played[i].world;
+            unknown = m_played[i].unknown;
+            stale = m_played[i].stale;
+            continue;
+        }
+        Runner runner(world);
+        runner.unknown = unknown;
+        runner.stale = stale;
         runner.run(step, std::min(time - step.begin, step.duration));
-        if (step.timed() && time < step.finish())
-            break;
+        return world;
     }
     return world;
 }
