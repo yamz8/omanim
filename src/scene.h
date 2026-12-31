@@ -127,6 +127,17 @@ public:
     int understoodSteps() const;
     // Steps that can't be read themselves, whatever goes on beside them.
     int brokenSteps() const;
+
+private:
+    // The picture after each step has been played through, so a later frame
+    // starts there instead of playing the scene from the beginning again.
+    struct Played {
+        World world;
+        bool unknown = false;
+        bool stale = false;
+    };
+    void playAll() const;
+    mutable QList<Played> m_played;
 };
 
 // What each kind of object calls its arguments when they are given in order.

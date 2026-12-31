@@ -274,6 +274,16 @@ private slots:
         QVERIFY(qAbs(start.x() - end.x()) < 0.02);
     }
 
+    void seeksBackWithoutReplayingFromTheStart() {
+        const Scene s = Scene::read(moving);
+        const QPointF end = center(s, "circle", 4);
+        const QPointF mid = center(s, "circle", 1.5);
+        QVERIFY(near(center(s, "circle", 4), end));
+        QVERIFY(near(center(s, "circle", 1.5), mid));
+        QVERIFY(near(center(s, "circle", 0.1), center(Scene::read(moving), "circle", 0.1)));
+        QVERIFY(!s.at(0).shown.contains("circle"));
+    }
+
     void marksWhatOnlyManimShows() {
         const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = ThreeDAxes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
         QCOMPARE(s.steps.size(), 5);
