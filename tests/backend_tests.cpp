@@ -624,6 +624,26 @@ private slots:
         QCOMPARE(read(preview), QByteArray("first"));
     }
 
+    void passesTheFrameRate() {
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim"), cache = dir.filePath("cache");
+        QVERIFY(write(command, "#!/bin/bash\nset -e\nprintf '%s\\n' \"$@\" > \"$(dirname \"$0\")/args\"\n"
+                               "while [[ $1 != --media_dir ]]; do shift; done\nmkdir -p \"$2\"\nprintf film > \"$2/film.mp4\"\n"));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim manim(nullptr, command, cache);
+        QSignalSpy exported(&manim, &Manim::exported);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = dir.path();
+        job.source = "from manim import *\n";
+        job.output = dir.filePath("out.mp4");
+        job.fps = 30;
+        manim.render(job);
+        QTRY_COMPARE(exported.size(), 1);
+        QVERIFY(QString::fromUtf8(read(dir.filePath("args"))).contains("--fps\n30"));
+        QCOMPARE(Cli::run({"render", "x.py", "--fps", "0"}), 1);
+    }
+
     void saysWhatManimSaid() {
         App app(false);
         QSignalSpy failed(&app.manim, &Manim::failed);
@@ -643,6 +663,8 @@ private slots:
         QCOMPARE(Cli::run({"frame", dir.filePath("demo.py"), "--at", "1", "-o", dir.filePath("a.png")}), 0);
         const QImage image(dir.filePath("a.png"));
         QCOMPARE(image.size(), QSize(1920, 1080));
+        QCOMPARE(Cli::run({"frame", dir.filePath("demo.py"), "--quality", "l", "--at", "1", "-o", dir.filePath("low.png")}), 0);
+        QCOMPARE(QImage(dir.filePath("low.png")).size(), QSize(854, 480));
         // The circle's edge, a unit right of the middle, in Manim's red.
         QCOMPARE(image.pixelColor(960 + 135, 540), QColor("#FC6255"));
         QCOMPARE(image.pixelColor(960, 540), QColor(Qt::black));

@@ -123,6 +123,8 @@ void Manim::render(const Job &job) {
     m_mediaLock->setStaleLockTime(0);
     m_media = m_mediaLock->tryLock() ? folder + "/media" : m_run->filePath("media");
     QStringList arguments{"render", "-q", job.quality, "--media_dir", m_media, "--progress_bar", "none", "-o", "film"};
+    if (job.fps > 0)
+        arguments << "--fps" << QString::number(job.fps);
     if (job.format == "png")
         arguments << "-s";
     else

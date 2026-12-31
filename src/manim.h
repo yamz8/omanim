@@ -30,6 +30,8 @@ public:
         // mp4, gif, mov or png, and l, m, h or k.
         QString format = "mp4";
         QString quality = "l";
+        // 0 keeps the quality's own frame rate.
+        int fps = 0;
         // Where the film goes, or nothing for a preview.
         QString output;
         int animations = 1;
