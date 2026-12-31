@@ -7,7 +7,7 @@ description: Check, draw and render Manim scenes with Omanim's command line. Use
 
 A scene is an ordinary Manim Community `.py` file. Write or edit it as text, then:
 
-- `omanim check scene.py --json` lists its scenes and its steps with their times. A step with `"onCanvas": false` uses something only Manim can draw; it still renders.
+- `omanim check scene.py --json` lists its scenes and its steps with their times. A step with `"onCanvas": false` is not drawn as Manim will draw it; `"why"` names the call or keyword. It still renders. `"durationComplete": false` means a block hides plays, so `duration` is only a lower bound.
 - `omanim frame scene.py --at 2.5 -o frame.png` draws one moment at once, without Manim. Look at the picture before rendering.
 - `omanim render scene.py -o film.mp4 --quality l` renders with Manim, which runs the file's Python. Leave `--quality` out for 1080p. `.gif`, `.mov` (transparent) and `.png` (the last frame) work too.
 

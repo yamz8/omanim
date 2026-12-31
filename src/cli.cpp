@@ -11,6 +11,7 @@
 #include <QJsonObject>
 #include <QPainter>
 #include <QSaveFile>
+#include <algorithm>
 #include <cstdio>
 
 #include "equations.h"
@@ -72,10 +73,13 @@ Options parse(const QStringList &arguments) {
             if (options.error.isEmpty() && (!ok || !qIsFinite(options.at) || options.at < 0))
                 options.error = "--at needs a number of seconds";
         } else if (argument.startsWith('-')) {
-            options.error = "unknown option " + argument;
+            // Keep the first error. `--fps 30` is an unknown option, then a
+            // stray value; reporting the value as a second file hides the option.
+            if (options.error.isEmpty())
+                options.error = "unknown option " + argument;
         } else if (options.file.isEmpty()) {
             options.file = argument;
-        } else {
+        } else if (options.error.isEmpty()) {
             options.error = "one file at a time";
         }
     }
@@ -88,6 +92,8 @@ int fail(const QString &message) {
     print(stderr, "omanim: " + message);
     return 1;
 }
+
+QString seconds(double time) { return QString::number(time, 'f', 3); }
 
 int installSkill() {
     const QString folder = QDir::homePath() + "/.claude/skills/omanim";
@@ -108,22 +114,37 @@ int check(const Options &options, const Scene &scene) {
             QJsonArray animations;
             for (const Animation &animation : step.animations)
                 animations << QJsonObject{{"kind", animation.kind}, {"target", animation.target}};
-            steps << QJsonObject{{"line", step.line}, {"begin", step.begin}, {"duration", step.duration},
-                                 {"onCanvas", step.understood}, {"animations", animations}};
+            QJsonObject object{{"line", step.line},
+                               {"begin", step.begin},
+                               {"duration", step.duration},
+                               {"onCanvas", step.understood},
+                               {"animations", animations}};
+            if (!step.why.isEmpty())
+                object.insert("why", step.why);
+            steps << object;
         }
+    const int hidden = int(scene.steps.size()) - scene.understoodSteps();
     if (options.json) {
-        print(stdout, QString::fromUtf8(QJsonDocument(QJsonObject{{"scenes", QJsonArray::fromStringList(scene.names)}, {"scene", scene.name},
-                                                                  {"duration", scene.duration}, {"steps", steps}}).toJson(QJsonDocument::Compact)));
+        print(stdout, QString::fromUtf8(QJsonDocument(QJsonObject{{"scenes", QJsonArray::fromStringList(scene.names)},
+                                                                  {"scene", scene.name},
+                                                                  {"duration", scene.duration},
+                                                                  {"durationComplete", scene.durationComplete},
+                                                                  {"stepsOnlyManimShows", hidden},
+                                                                  {"steps", steps}})
+                                             .toJson(QJsonDocument::Compact)));
         return 0;
     }
-    print(stdout, QString("%1: %2 s").arg(scene.name).arg(scene.duration));
+    print(stdout, scene.durationComplete ? QString("%1: %2 s").arg(scene.name, seconds(scene.duration))
+                                         : QString("%1: at least %2 s (a block's plays are not counted)").arg(scene.name, seconds(scene.duration)));
     for (const QJsonValue &step : std::as_const(steps)) {
         QStringList animations;
         for (const QJsonValue &animation : step["animations"].toArray())
             animations << animation["kind"].toString() + ' ' + animation["target"].toString();
-        print(stdout, QString("  line %1, %2 s for %3 s: %4%5").arg(step["line"].toInt()).arg(step["begin"].toDouble())
-                          .arg(step["duration"].toDouble()).arg(animations.isEmpty() ? QString("-") : animations.join(", "),
-                                                                step["onCanvas"].toBool() ? QString() : QString(" (only Manim shows all of this)")));
+        const QString what = animations.isEmpty() ? QString("-") : animations.join(", ");
+        const QString why = step["why"].toString();
+        print(stdout, QString("  line %1, %2 s for %3 s: %4%5")
+                          .arg(QString::number(step["line"].toInt()), seconds(step["begin"].toDouble()), seconds(step["duration"].toDouble()), what,
+                               why.isEmpty() ? QString() : QString(" — " + why)));
     }
     return 0;
 }
@@ -140,10 +161,12 @@ int frame(const Options &options, const QString &source, Scene scene) {
                 if (const Py::Node *equation = constructorArgument(*root, "math_expression"))
                     if (const QString error = Equations::instance().error(equation->text); !error.isEmpty())
                         return fail(QString("line %1: %2").arg(step.line).arg(error));
+    if (options.at > scene.duration + 1e-6)
+        print(stderr, QString("omanim: %1 s is past the end (%2 s); drawing the end").arg(seconds(options.at), seconds(scene.duration)));
     QImage image(1920, 1080, QImage::Format_ARGB32_Premultiplied);
     image.fill(Qt::black);
     QPainter painter(&image);
-    paintWorld(painter, scene.at(options.at < 0 ? scene.duration : options.at), QRectF(image.rect()));
+    paintWorld(painter, scene.at(options.at < 0 ? scene.duration : std::min(options.at, scene.duration)), QRectF(image.rect()));
     painter.end();
     QSaveFile file(options.output);
     file.setDirectWriteFallback(false);

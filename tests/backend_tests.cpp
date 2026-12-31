@@ -729,6 +729,37 @@ private slots:
         QVERIFY(!QFileInfo::exists(dir.filePath("out.mp4")));
     }
 
+    void anUnknownOptionIsNotASecondFile() {
+        QProcess command;
+        command.start(QCoreApplication::applicationDirPath() + "/omanim", {"render", "scene.py", "--fps", "30"});
+        QVERIFY(command.waitForFinished());
+        QCOMPARE(command.exitCode(), 1);
+        const QString err = QString::fromUtf8(command.readAllStandardError());
+        QVERIFY2(err.contains("unknown option --fps"), qPrintable(err));
+        QVERIFY(!err.contains("one file at a time"));
+    }
+
+    void checkSaysWhyAndWarnsPastTheEnd() {
+        QTemporaryDir dir;
+        const QString path = dir.filePath("scene.py");
+        QVERIFY(write(path, "from manim import *\n\nclass Demo(Scene):\n    def construct(self):\n        slope = DecimalNumber(0)\n        self.wait(1)\n"));
+        QProcess check;
+        check.start(QCoreApplication::applicationDirPath() + "/omanim", {"check", path, "--json"});
+        QVERIFY(check.waitForFinished());
+        QCOMPARE(check.exitCode(), 0);
+        const QJsonObject json = QJsonDocument::fromJson(check.readAllStandardOutput()).object();
+        QVERIFY(json["durationComplete"].toBool());
+        QCOMPARE(json["stepsOnlyManimShows"].toInt(), 1);
+        QCOMPARE(json["steps"].toArray().first().toObject()["why"].toString(), QString("unknown call DecimalNumber"));
+        const QString png = dir.filePath("frame.png");
+        QProcess frame;
+        frame.start(QCoreApplication::applicationDirPath() + "/omanim", {"frame", path, "--at", "99", "-o", png});
+        QVERIFY(frame.waitForFinished());
+        QCOMPARE(frame.exitCode(), 0);
+        QVERIFY(QString::fromUtf8(frame.readAllStandardError()).contains("past the end"));
+        QVERIFY(QFileInfo(png).size() > 0);
+    }
+
     void commandsRejectInvalidInput() {
         QTemporaryDir dir;
         const QString path = dir.filePath("scene.py"), output = dir.filePath("out.png");

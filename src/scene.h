@@ -60,6 +60,9 @@ struct World {
     QHash<QString, Py::Node> updaters;
     // Those of them that can't be read, and leave it wherever it is.
     QSet<QString> unread;
+    // Built by a constructor that was not fully read. Drawn as far as it was,
+    // and a later play of it is not claimed to be on the canvas.
+    QSet<QString> partial;
     QColor background = Qt::black;
 
     void show(const QString &name);
@@ -89,6 +92,10 @@ struct Step {
     bool understood = true;
     // It does so but for an updater from before it that can't be read.
     bool sound = true;
+    // Why it is not, for a person or an agent. Empty when it is.
+    QString why;
+    // A block that contains plays or waits the clock did not count.
+    bool hidesTime = false;
 
     bool timed() const { return kind == Play || kind == Wait; }
     double finish() const { return begin + duration; }
@@ -108,6 +115,8 @@ public:
     // Set when the text can't be read at all; then there are no steps.
     Py::Problem problem;
     double duration = 0;
+    // False when a block hides plays, so duration is only a lower bound.
+    bool durationComplete = true;
     // Where a first statement goes, and the indentation it needs.
     int bodyStart = -1;
     QString indent;

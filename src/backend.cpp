@@ -527,6 +527,7 @@ QVariantMap Backend::properties() const {
         QVariantMap map{{"type", step.kind == Step::Play ? "play" : step.kind == Step::Wait ? "wait" : "code"},
                         {"line", step.line},
                         {"understood", step.understood},
+                        {"why", step.why},
                         {"duration", step.duration}};
         map["returns"] = std::all_of(step.animations.begin(), step.animations.end(), canReturn);
         map["pace"] = step.kind == Step::Play ? editor().pace(m_selectedStep) : QString();

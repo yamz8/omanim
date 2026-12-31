@@ -349,7 +349,9 @@ Item {
                 wrapMode: Text.Wrap
                 color: theme.secondary
                 font.pixelSize: theme.textSize + 1
-                text: qsTr("The canvas can't show all of this step. Preview it with Manim to see it.")
+                text: (inspector.what.why || "") !== ""
+                    ? qsTr("The canvas can't show all of this step. Preview it with Manim to see it.") + "\n" + inspector.what.why
+                    : qsTr("The canvas can't show all of this step. Preview it with Manim to see it.")
             }
             Field {
                 id: seconds

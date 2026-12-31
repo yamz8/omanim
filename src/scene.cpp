@@ -363,14 +363,21 @@ const QStringList &leaving() {
     return kinds;
 }
 
-// Runs steps on a World. What it can't follow it says through `unknown`, so
-// the step is marked as one only Manim shows.
+// Runs steps on a World. What it can't follow it says through `unknown`, and
+// `reason` names the first such thing, so check can say why.
 class Runner {
 public:
     explicit Runner(World &world) : w(world) {}
     bool unknown = false;
     // An updater that can't be read is at work.
     bool stale = false;
+    QString reason;
+
+    void miss(const QString &why) {
+        if (reason.isEmpty())
+            reason = why;
+        unknown = true;
+    }
 
     std::optional<double> number(const Node *node) {
         if (!node)
@@ -469,6 +476,10 @@ public:
         const auto argument = number(&call.children[1]);
         if (found == known.constEnd()) {
             m_strange = true;
+            // A probe such as `DecimalNumber(0)` is not a function in a graph.
+            // The caller that was drawing one says so.
+            if (m_strangeName.isEmpty())
+                m_strangeName = callee.text;
             return {};
         }
         if (!argument)
@@ -681,7 +692,8 @@ public:
         const bool plane = object.kind == "NumberPlane";
         static const QSet<QString> understood{"x_range", "y_range", "x_length", "y_length", "tips"};
         for (int i = 1; i < call.children.size(); ++i)
-            unknown |= !call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword);
+            if (!call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword))
+                miss("unknown keyword " + call.children[i].keyword);
         const Range x = range(constructorArgument(call, "x_range"), plane ? Range{-frameWidth / 2, frameWidth / 2, 1} : Range{-7, 7, 1});
         const Range y = range(constructorArgument(call, "y_range"), plane ? Range{-frameHeight / 2, frameHeight / 2, 1} : Range{-4, 4, 1});
         const double width = std::max(0.01, numberOr(constructorArgument(call, "x_length"), plane ? x.to - x.from : 12));
@@ -756,7 +768,8 @@ public:
             return false;
         static const QSet<QString> understood{"function", "x_range", "color", "stroke_width", "stroke_opacity"};
         for (int i = 1; i < call.children.size(); ++i)
-            unknown |= !call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword);
+            if (!call.children[i].keyword.isEmpty() && !understood.contains(call.children[i].keyword))
+                miss("unknown keyword " + call.children[i].keyword);
         const Node *given = constructorArgument(call, "x_range");
         Range over = range(given, {axes.range.x(), axes.range.y(), axes.step});
         // Ten points to a tick, unless the graph's own range says how far apart.
@@ -768,6 +781,7 @@ public:
         if (!(intervals >= 1 && intervals <= 10 * maxTicks) || over.from + over.step == over.from)
             return false;
         m_strange = false;
+        m_strangeName.clear();
         // A point Manim takes without a value there leaves the film without the
         // graph, so the canvas mustn't show one.
         QList<QPointF> points;
@@ -775,8 +789,11 @@ public:
         for (int i = 0; i <= count; ++i) {
             const double x = i == count ? over.to : over.from + i * over.step;
             const auto y = valueAt(*function, x);
-            if (!y || std::abs(*y) > 1e6 || m_strange)
+            if (!y || std::abs(*y) > 1e6 || m_strange) {
+                if (m_strange && reason.isEmpty())
+                    reason = "unknown function " + (m_strangeName.isEmpty() ? QString("in the graph") : m_strangeName);
                 return false;
+            }
             points << axes.coordinates.map(QPointF(x, *y));
         }
         Part part;
@@ -805,7 +822,10 @@ public:
         const QStringList places = positionalNames(kind);
         for (int i = 1, place = 0; i < call.children.size(); ++i) {
             const Node &child = call.children[i];
-            unknown |= child.keyword.isEmpty() ? place++ >= places.size() : !understood.contains(child.keyword);
+            if (child.keyword.isEmpty())
+                unknown |= place++ >= places.size();
+            else if (!understood.contains(child.keyword))
+                miss("unknown keyword " + child.keyword);
         }
 
         Part part;
@@ -1105,8 +1125,14 @@ public:
             const auto calls = chainCalls(body);
             static const QSet<QString> placing{"move_to", "next_to", "set_x", "set_y", "put_start_and_end_on"};
             const bool turns = calls.size() == 2 && calls[0]->children[0].text == "set_angle" && calls[1]->children[0].text == "move_to";
-            unknown |= !(turns || (calls.size() == 1 && placing.contains(calls[0]->children[0].text)))
-                || calls[0]->children[0].children[0].kind != Node::Name || calls[0]->children[0].children[0].text != first->text || w.updaters.contains(object.name);
+            const bool places = turns || (calls.size() == 1 && placing.contains(calls[0]->children[0].text));
+            const bool itself = !calls.isEmpty() && calls[0]->children[0].children[0].kind == Node::Name && calls[0]->children[0].children[0].text == first->text;
+            if (!places)
+                miss("an updater can only move, turn, or join");
+            else if (!itself)
+                miss("an updater has to place itself");
+            else if (w.updaters.contains(object.name))
+                miss("an object already has an updater");
             if (!unknown) {
                 // Manim reads it on every frame, and so must this be able to.
                 Object there = object;
@@ -1397,6 +1423,11 @@ public:
 
     // Runs a step up to `elapsed` seconds in; past its end, all of it.
     void run(const Step &step, double elapsed) {
+        // Each step is judged on its own. Check already uses a fresh runner
+        // per step; the picture must not let one unread line freeze a later
+        // updater that check said was on the canvas.
+        unknown = false;
+        reason.clear();
         const World before = w;
         perform(step, elapsed);
         // Manim holds one picture through a wait, and moves nothing for it.
@@ -1414,16 +1445,33 @@ public:
                 w.updaters.remove(step.name);
                 w.unread.remove(step.name);
                 w.shown.removeAll(step.name);
+                // A keyword that was not read still leaves a shape. Remember
+                // that, or a later play of it looks fully on the canvas.
+                if (unknown)
+                    w.partial.insert(step.name);
+                else
+                    w.partial.remove(step.name);
             } else if (const auto value = number(&step.node)) {
                 w.numbers.insert(step.name, *value);
+                w.partial.remove(step.name);
             } else if (const auto place = point(&step.node)) {
                 w.points.insert(step.name, *place);
+                w.partial.remove(step.name);
             } else if (const QColor color = this->color(&step.node); color.isValid()) {
                 w.colors.insert(step.name, color);
+                w.partial.remove(step.name);
             } else {
                 w.objects.remove(step.name);
                 w.shown.removeAll(step.name);
-                unknown = true;
+                w.partial.remove(step.name);
+                const Node *root = chainRoot(step.node);
+                const QString call = root && !root->children.isEmpty() && root->children[0].kind == Node::Name ? root->children[0].text : QString();
+                if (reason.isEmpty() && call == "plot")
+                    miss("the graph can't be read");
+                else if (!call.isEmpty() && !isKnownKind(call))
+                    miss("unknown call " + call);
+                else
+                    miss("the canvas can't read this");
             }
             break;
         }
@@ -1443,13 +1491,19 @@ public:
                     w.shown.removeAll(each->text), w.show(each->text);
                 else
                     w.shown.removeAll(each->text);
+                if (each->kind == Node::Name && w.partial.contains(each->text))
+                    miss(each->text + " was built by code the canvas can't read");
             }
             break;
         case Step::Play: {
             const Node *whole = step.node.argument("run_time");
             static const QSet<QString> known{"run_time", "rate_func", "subcaption", "subcaption_duration", "subcaption_offset"};
             for (int i = 1; i < step.node.children.size(); ++i)
-                unknown |= !step.node.children[i].keyword.isEmpty() && !known.contains(step.node.children[i].keyword);
+                if (!step.node.children[i].keyword.isEmpty() && !known.contains(step.node.children[i].keyword))
+                    miss("unknown keyword " + step.node.children[i].keyword);
+            for (const Animation &animation : step.animations)
+                if (w.partial.contains(animation.target))
+                    miss(animation.target + " was built by code the canvas can't read");
             // Which of two would win is Manim's to say.
             QSet<QString> targets;
             for (const Animation &animation : step.animations) {
@@ -1504,6 +1558,7 @@ private:
     double m_argument = 0;
     // The function calls one this doesn't know.
     bool m_strange = false;
+    QString m_strangeName;
 };
 
 Animation readAnimation(const Node &node) {
@@ -1983,14 +2038,34 @@ Scene Scene::read(const QString &source, const QString &wanted, int place) {
             while (i + 1 < all.size() && all[i + 1].indent > indent)
                 ++i;
             step.end = all[i].end;
+            const QString body = source.mid(step.start, step.end - step.start);
+            if (body.contains(QLatin1String("self.play")) || body.contains(QLatin1String("self.wait"))) {
+                step.hidesTime = true;
+                step.why = "a block; the plays inside are not timed";
+            } else {
+                step.why = "a block the canvas doesn't run";
+            }
         }
         Runner runner(world);
         step.begin = time;
         step.duration = runner.duration(step);
+        const bool durationUnread = runner.unknown;
         time += step.duration;
         runner.run(step, step.duration);
-        step.sound = !runner.unknown;
+        step.sound = !runner.unknown && !durationUnread;
         step.understood = step.sound && !runner.stale;
+        if (step.why.isEmpty() && !step.understood) {
+            if (!runner.reason.isEmpty())
+                step.why = runner.reason;
+            else if (runner.stale && !runner.unknown && !durationUnread)
+                step.why = "an updater from before this can't be read";
+            else if (durationUnread)
+                step.why = "the duration can't be read";
+            else
+                step.why = "the canvas can't show all of this";
+        }
+        if (step.hidesTime)
+            scene.durationComplete = false;
         scene.steps << step;
     }
     scene.duration = time;

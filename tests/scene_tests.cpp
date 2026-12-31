@@ -169,6 +169,52 @@ private slots:
         QVERIFY(Editor(turned, t).resize("r", 2, 1, 0, false).applied(turned).contains("width=4, height=2)"));
     }
 
+    void followsAfterAnUnreadLine() {
+        const Scene s = Scene::read(scene("dot = Dot()\nline = Line([-1, 0, 0], [1, 0, 0])\n"
+                                          "slope = DecimalNumber(0)\n"
+                                          "line.add_updater(lambda m: m.move_to(dot.get_center()), call_updater=True)\n"
+                                          "self.add(dot, line)\n"
+                                          "self.play(dot.animate.move_to([2, 0, 0]))"));
+        QVERIFY(s.problem.message.isEmpty());
+        QVERIFY(!s.steps[2].understood);
+        QCOMPARE(s.steps[2].why, QString("unknown call DecimalNumber"));
+        // Check already called the walk on-canvas. The picture has to agree.
+        QVERIFY(s.steps.last().understood);
+        QVERIFY(near(center(s, "dot", s.duration), {2, 0}));
+        QVERIFY(near(center(s, "line", s.duration), {2, 0}));
+    }
+
+    void doesNotTrustAPlayOfAnUnreadObject() {
+        const Scene s = Scene::read(scene("axes = Axes(axis_config={\"include_numbers\": True})\nself.play(Create(axes))"));
+        QVERIFY(!s.steps[0].understood);
+        QCOMPARE(s.steps[0].why, QString("unknown keyword axis_config"));
+        QVERIFY(!s.steps[1].understood);
+        QCOMPARE(s.steps[1].why, QString("axes was built by code the canvas can't read"));
+        QVERIFY(s.at(s.duration).shown.contains("axes"));
+    }
+
+    void saysWhenABlockHidesTime() {
+        const Scene s = Scene::read(scene("self.play(Create(Circle()), run_time=4)\nfor i in range(3):\n    self.play(Create(Dot()), run_time=1)\n"));
+        QCOMPARE(s.duration, 4.0);
+        QVERIFY(!s.durationComplete);
+        QVERIFY(s.steps.last().hidesTime);
+        QCOMPARE(s.steps.last().why, QString("a block; the plays inside are not timed"));
+        const Scene plain = Scene::read(scene("a = Circle()\nif False:\n    a.set_color(RED)\nself.add(a)"));
+        QVERIFY(plain.durationComplete);
+        QVERIFY(!plain.steps[1].hidesTime);
+        QCOMPARE(plain.steps[1].why, QString("a block the canvas doesn't run"));
+    }
+
+    void namesWhatItCouldNotRead() {
+        const Scene graph = Scene::read(scene("a = Axes()\ng = a.plot(lambda x: math.factorial(2) + x)"));
+        QVERIFY(!graph.steps[1].understood);
+        QCOMPARE(graph.steps[1].why, QString("unknown function factorial"));
+        QVERIFY(!graph.at(0).objects.contains("g"));
+        const Scene lagged = Scene::read(scene("d = Dot()\nself.play(FadeIn(d), lag_ratio=0.2)"));
+        QVERIFY(!lagged.steps.last().understood);
+        QCOMPARE(lagged.steps.last().why, QString("unknown keyword lag_ratio"));
+    }
+
     void marksWhatOnlyManimShows() {
         const Scene s = Scene::read(scene("a = Circle()\nfor i in range(3):\n    self.play(a.animate.shift(UP))\nax = ThreeDAxes()\nself.play(LaggedStart(Create(a)), run_time=2)\nself.wait()"));
         QCOMPARE(s.steps.size(), 5);
