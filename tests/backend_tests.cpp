@@ -658,6 +658,28 @@ private slots:
         QVERIFY(hook.contains("\""));
     }
 
+    void renderNamesTheLineInManimsOwnTraceback() {
+        // Manim frames its tracebacks, and calls back into a scene.py of its own.
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim");
+        QVERIFY(write(command, QString::fromUtf8("#!/bin/bash\n"
+                               "echo '│ /cache/a5eb/run-omuFym/scene.py:8 in construct      │'\n"
+                               "echo '│ /site-packages/manim/scene/scene.py:320 in play     │'\n"
+                               "echo \"NameError: name 'nope' is not defined\"\n"
+                               "exit 1\n").toUtf8()));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim manim(nullptr, command, dir.filePath("cache"));
+        QSignalSpy failed(&manim, &Manim::failed);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = dir.path();
+        job.source = "from manim import *\n";
+        job.output = dir.filePath("out.mp4");
+        manim.render(job);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(manim.error(), QString("line 8: NameError: name 'nope' is not defined"));
+    }
+
     void renderPrintsTheTraceback() {
         QTemporaryDir dir;
         const QString fake = dir.filePath("manim");

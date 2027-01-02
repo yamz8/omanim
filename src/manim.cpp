@@ -220,7 +220,9 @@ void Manim::fail(const QString &message) {
 QString Manim::explain() const {
     static const QRegularExpression error("^(\\w*(?:Error|Exception|Interrupt|NotFound)\\w*:.*)$");
     // The scene is copied to scene.py unchanged, so this line is the user's.
-    static const QRegularExpression where("File \".*scene\\.py\", line (\\d+)");
+    // Only the copy in the run folder: Manim has a scene.py of its own. Python
+    // writes `File ".../scene.py", line 5`; Manim's own tracebacks `.../scene.py:5 in`.
+    static const QRegularExpression where("/run[^/\"]*/scene\\.py(?:\", line |:)(\\d+)");
     QString found, line;
     for (const QString &each : m_log.split('\n')) {
         const QString trimmed = each.trimmed();
