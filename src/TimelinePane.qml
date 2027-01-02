@@ -296,6 +296,10 @@ Item {
             hoverEnabled: true
             cursorShape: step >= 0 || at(mouseX) >= 0 ? Qt.SizeHorCursor : Qt.ArrowCursor
             function at(x) {
+                // A mark for code sits on a seam, and is picked there rather than the edge.
+                for (const each of backend.timeline)
+                    if (each.type === "code" && Math.abs(pane.inset + each.begin * pane.scale_ - x) <= 5)
+                        return -1
                 for (const each of backend.timeline)
                     if (each.type !== "code" && Math.abs(pane.inset + (each.begin + each.duration) * pane.scale_ - 3 - x) < 5)
                         return each.step
@@ -303,6 +307,10 @@ Item {
             }
             // All of what a step does, when its block has no room to say it.
             readonly property var under: containsMouse && !pressed ? block(mouseX) : null
+            // Where the tip was, for it to fade where it stood.
+            property real tipAt: 0
+            onUnderChanged: if (under) tipAt = Math.max(0, pane.inset + under.begin * pane.scale_ - flick.contentX)
+            readonly property bool cramped: under !== null && (under.animations.length > 1 || under.duration * pane.scale_ < 120)
             function block(x) {
                 for (const each of backend.timeline)
                     if (each.type === "play" && x >= pane.inset + each.begin * pane.scale_ && x < pane.inset + (each.begin + each.duration) * pane.scale_)
@@ -311,9 +319,9 @@ Item {
             }
             Tip {
                 parent: pane
-                visible: grip.under !== null && !backend.playing && text !== ""
+                visible: grip.cramped && !backend.playing && text !== ""
                 timeout: 4000
-                x: grip.under ? Math.max(0, Math.min(pane.width - width, pane.inset + grip.under.begin * pane.scale_ - flick.contentX)) : 0
+                x: Math.min(pane.width - width, grip.tipAt)
                 y: -height - 4
                 text: grip.under ? grip.under.animations.map(pane.title).join("\n") : ""
             }

@@ -658,6 +658,28 @@ private slots:
         QVERIFY(hook.contains("\""));
     }
 
+    void renderNamesTheLineInManimsOwnTraceback() {
+        // Manim frames its tracebacks, and calls back into a scene.py of its own.
+        QTemporaryDir dir;
+        const QString command = dir.filePath("manim");
+        QVERIFY(write(command, QString::fromUtf8("#!/bin/bash\n"
+                               "echo '│ /cache/a5eb/run-omuFym/scene.py:8 in construct      │'\n"
+                               "echo '│ /site-packages/manim/scene/scene.py:320 in play     │'\n"
+                               "echo \"NameError: name 'nope' is not defined\"\n"
+                               "exit 1\n").toUtf8()));
+        QVERIFY(QFile::setPermissions(command, QFile::ReadOwner | QFile::ExeOwner));
+        Manim manim(nullptr, command, dir.filePath("cache"));
+        QSignalSpy failed(&manim, &Manim::failed);
+        Manim::Job job;
+        job.scene = "Demo";
+        job.folder = dir.path();
+        job.source = "from manim import *\n";
+        job.output = dir.filePath("out.mp4");
+        manim.render(job);
+        QTRY_COMPARE(failed.size(), 1);
+        QCOMPARE(manim.error(), QString("line 8: NameError: name 'nope' is not defined"));
+    }
+
     void renderPrintsTheTraceback() {
         QTemporaryDir dir;
         const QString fake = dir.filePath("manim");
@@ -1013,6 +1035,61 @@ private slots:
         app.backend.moveStep(-1);
         QCOMPARE(app.backend.selectedStep(), -1);
         QCOMPARE(app.backend.selected(), QString("a"));
+    }
+
+    void aStepDoesNotMoveAboveWhatItNeeds() {
+        // The loop hides that moving the circle's entrance after it breaks the file.
+        App app;
+        const QString body = "a = Circle().shift(LEFT * 3)\nself.play(Create(a))\nfor k in range(2):\n    self.play(a.animate.shift(UP * 0.5))\nc = Square().shift(RIGHT * 3)\nself.play(Create(c))\nself.wait()";
+        start(app, body.toUtf8());
+        app.backend.selectStep(1);
+        app.backend.moveStep(1);
+        // Its entrance may go later, but not the line that makes it.
+        const QString source = app.backend.source();
+        QVERIFY2(source.indexOf("a = Circle") < source.indexOf("for k"), qPrintable(source));
+    }
+
+    void whatItTurnedIntoOutlivesTheTurning() {
+        for (const bool step : {false, true}) {
+            App app;
+            app.backend.addObject("Circle", {-2, 0});
+            app.backend.addObject("Square", {2, 0});
+            app.backend.select("circle");
+            app.backend.toggle("square");
+            app.backend.turnInto();
+            QVERIFY2(app.backend.source().contains("ReplacementTransform(circle, square)"), qPrintable(app.backend.source()));
+            if (step) {
+                for (const QVariant &each : app.backend.timeline())
+                    if (each.toMap().value("animations").toList().value(0).toMap().value("what").toString().contains("ReplacementTransform"))
+                        app.backend.selectStep(each.toMap().value("step").toInt());
+                QVERIFY(app.backend.selectedStep() >= 0);
+            } else {
+                app.backend.setTime(1);
+                app.backend.select("circle");
+            }
+            app.backend.removeSelected();
+            const QString source = app.backend.source();
+            QVERIFY2(!source.contains("ReplacementTransform"), qPrintable(source));
+            QVERIFY2(source.contains(step ? "self.add(square)" : "Create(square)"), qPrintable(source));
+        }
+    }
+
+    void nothingTurnsIntoALineKeptBetweenTwo() {
+        App app;
+        app.backend.addObject("Square", {-3, 0});
+        app.backend.addObject("Circle", {3, 0});
+        app.backend.addObject("Line", {0, 2});
+        app.backend.select("line");
+        app.backend.toggle("square");
+        app.backend.toggle("circle");
+        app.backend.tie();
+        QVERIFY2(app.backend.source().contains("put_start_and_end_on"), qPrintable(app.backend.source()));
+        app.backend.addObject("Text", {0, -2});
+        const QString before = app.backend.source();
+        app.backend.select("text");
+        app.backend.toggle("line");
+        app.backend.turnInto();
+        QCOMPARE(app.backend.source(), before);
     }
 
     void theStepPickedStaysPicked() {

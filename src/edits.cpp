@@ -675,6 +675,11 @@ Edit Editor::turnInto(const QString &name, const QString &other, double time) co
         return refuse(Texts::tr("%1 goes where %2 goes. Detach it to move it by itself.").arg(name, attachedTo(world, name)));
     if (!canTurnInto(name, other, time))
         return refuse(why);
+    // A line kept on a graph or between two objects is placed anew each frame,
+    // which Manim can't do to what something is turning into.
+    if (const auto tie = world.updaters.constFind(other); tie != world.updaters.constEnd())
+        if (const QString how = s.mid(tie->start, tie->end - tie->start); how.contains("put_start_and_end_on") || how.contains("set_angle"))
+            return refuse(why);
     const QString change = "ReplacementTransform(" + name + ", " + other + ')';
     for (int i = 0; i < m_scene.steps.size(); ++i) {
         const Step &step = m_scene.steps[i];
@@ -683,7 +688,7 @@ Edit Editor::turnInto(const QString &name, const QString &other, double time) co
         const auto its = std::find_if(step.animations.begin(), step.animations.end(), [&](const Animation &each) { return each.target == other; });
         const bool busy = std::any_of(step.animations.begin(), step.animations.end(), [&](const Animation &each) { return each.target == name; });
         // Anything more it was told was for coming in.
-        if (busy || its->node.children.size() != 2)
+        if (busy || its == step.animations.end() || its->node.children.size() != 2)
             continue;
         Edit edit;
         edit.pieces = {{its->node.start, its->node.end - its->node.start, change}};
@@ -1510,6 +1515,13 @@ Edit Editor::removeObjects(const QStringList &names, double time) const {
                         stay << argument.children[0].text + '(' + argumentList(others) + ')';
                         any = true;
                     }
+                    // What it was to turn into comes in by itself instead.
+                    if (const auto given = argument.positional(); argument.isCall("ReplacementTransform") && given.size() > 1
+                        && given[1]->kind == Node::Name && !names.contains(given[1]->text) && !touched(*given[1])
+                        && !m_scene.at(step.begin).shown.contains(given[1]->text)) {
+                        stay << "Create(" + given[1]->text + ')';
+                        any = true;
+                    }
                     continue;
                 }
                 stay << argumentList({&argument});
@@ -1786,6 +1798,10 @@ QStringList Editor::broughtIn(const Step &step) const {
     for (const Animation &animation : step.animations)
         if (entrances.contains(animation.kind) && before.objects.contains(animation.target) && !before.shown.contains(animation.target))
             there << animation.target;
+        // What something turned into came in with that, too.
+        else if (const auto given = animation.node.positional(); animation.kind == "ReplacementTransform" && given.size() > 1
+                 && before.objects.contains(given[1]->text) && !before.shown.contains(given[1]->text))
+            there << given[1]->text;
     return there;
 }
 
@@ -1818,6 +1834,19 @@ Edit Editor::moveStep(int index, int direction) const {
                                    qMakePair(blockStart(first, true), blockStart(second, true))}) {
         const int a = lineStart(m_scene.steps[from].start), b = lineStart(m_scene.steps[to].start);
         edit = {};
+        // Nothing may come to stand above the line that makes what it names.
+        static const QRegularExpression assigned("^[ \\t]*([A-Za-z_]\\w*)[ \\t]*=(?!=)", QRegularExpression::MultilineOption);
+        const auto makes = [&](int from, int to, int usedFrom, int usedTo) {
+            auto each = assigned.globalMatch(s.mid(from, to - from));
+            while (each.hasNext())
+                if (mentions(usedFrom, usedTo, each.next().captured(1)))
+                    return true;
+            return false;
+        };
+        if (makes(a, aEnd, aEnd, bEnd) || makes(aEnd, b, b, bEnd)) {
+            edit = refuse(Texts::tr("It can't go there: one of the two needs what the other makes"));
+            continue;
+        }
         edit.pieces = {{a, bEnd - a, s.mid(b, bEnd - b) + s.mid(aEnd, b - aEnd) + s.mid(a, aEnd - a)}};
         edit = checked(edit, Texts::tr("It can't go there: one of the two needs what the other makes"));
         if (edit.error.isEmpty())
