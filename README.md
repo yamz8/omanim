@@ -4,6 +4,20 @@ Build [Manim](https://www.manim.community) animations by hand or in code, for [O
 
 ![Omanim with a point and its label following a graph, beside the code](docs/screenshot.png)
 
+## Installing
+
+On Omarchy, or any Arch Linux:
+
+```sh
+sudo pacman -S --needed base-devel cmake qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg qt6-svg qt6-wayland typst xdg-desktop-portal
+git clone https://github.com/yamz8/omanim
+cd omanim
+bin/build
+cmake --install build --prefix ~/.local
+```
+
+Omanim is then in the app launcher, and `omanim` on the command line when `~/.local/bin` is on the `PATH`.
+
 ## Making a scene
 
 Press `1` for a circle, or pick any shape on the left. It is added at the playhead, where the mouse is on the canvas or else in free space, with an animation that brings it in. Drag it to place it. Turn on **Animate** (`A`) and drag it again, and it moves there instead: that is one step on the timeline, and dragging further corrects the same step. Resizing, turning and coloring work the same way. Press `N` first to make the next drag a move of its own.
@@ -32,7 +46,9 @@ If two objects share a Python name, Omanim blocks deletion on the canvas and poi
 
 ## What the canvas shows
 
-The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Line, Arrow, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path, labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
+The canvas draws Circle, Dot, Ellipse, Square, Rectangle, Triangle, Star, Polygon, Line, Arrow, Vector, Arc, Text, MathTypst, Axes, NumberPlane and the graphs of `axes.plot(lambda x: …)`, and the usual animations, moves along a path, labels kept beside what they name and lines that touch a graph among them, without starting Manim. Anything else in a scene (a loop, a 3D shape, a custom animation) is kept, marked on the timeline, and shown when you preview with Manim.
+
+A Polygon, an Arc and a Vector are written in the code, such as `Polygon([0, 0, 0], [3, 0, 0], [0, 4, 0])`.
 
 Equations are written in [Typst](https://typst.app/docs/reference/math/)'s syntax with Manim's `MathTypst`, so they need no LaTeX.
 
@@ -93,7 +109,7 @@ omanim scene.py                               # open the window
 omanim check scene.py --json                  # its scenes and steps
 omanim frame scene.py --at 2.5 -o frame.png   # one moment, without Manim
 omanim render scene.py -o film.mp4            # the film, with Manim
-omanim skill install                          # teach agents these commands
+omanim skill install                          # teach Claude Code these commands
 ```
 
 ## Building
