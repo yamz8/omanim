@@ -702,6 +702,8 @@ bool Backend::apply(const Edit &edit, bool follows) {
         cursor.insertText(piece.text);
     }
     cursor.endEditBlock();
+    // Or what is typed next to it would be undone along with it.
+    m_document->setModified(false);
     m_applying = false;
     if (m_selectedStep >= 0) {
         const auto same = std::find_if(m_scene.steps.begin(), m_scene.steps.end(), [&](const Step &step) { return step.start == picked.position() && step.timed(); });
