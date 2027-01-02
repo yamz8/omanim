@@ -341,7 +341,8 @@ void write(QList<Part> &parts, double t) {
         const double at = lagged(t, i, count, lag);
         if (at >= 1)
             continue;
-        const double outline = part.strokeWidth > 0 ? part.strokeWidth : 2;
+        // The outline is 2 wide whatever the shape's own, which it grows into.
+        const double outline = 2;
         if (at < 0.5) {
             part.path = firstPart(part.path, at * 2);
             if (part.strokeWidth <= 0 || part.strokeOpacity <= 0)
@@ -354,6 +355,8 @@ void write(QList<Part> &parts, double t) {
             if (part.strokeWidth <= 0) {
                 part.stroke = part.fill;
                 part.strokeWidth = 2 * (2 - at * 2);
+            } else {
+                part.strokeWidth = outline + (part.strokeWidth - outline) * (at * 2 - 1);
             }
         }
     }
@@ -1352,10 +1355,12 @@ public:
             w.show(animation.target);
         } else if (kind == "Indicate") {
             const double there = thereAndBack(raw);
-            grow(1 + 0.2 * there);
+            const QColor given = color(animation.node.argument("color"));
+            const QColor flash = given.isValid() ? given : manimColor("PURE_YELLOW");
+            grow(1 + (numberOr(animation.node.argument("scale_factor"), 1.2) - 1) * there);
             for (Part &part : object.parts) {
-                part.stroke = mix(part.stroke, manimColor("PURE_YELLOW"), there);
-                part.fill = mix(part.fill, manimColor("PURE_YELLOW"), there);
+                part.stroke = mix(part.stroke, flash, there);
+                part.fill = mix(part.fill, flash, there);
             }
             w.show(animation.target);
         } else if (kind == "Transform" || kind == "ReplacementTransform") {

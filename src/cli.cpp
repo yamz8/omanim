@@ -114,7 +114,22 @@ int installSkill() {
     return 0;
 }
 
+// The first equation Typst can't read, once it has answered for them all.
+QString equationProblem(const Scene &scene) {
+    for (const Step &step : scene.steps)
+        if (step.kind == Step::Define)
+            if (const Py::Node *root = chainRoot(step.node); root && root->isCall("MathTypst"))
+                if (const Py::Node *equation = constructorArgument(*root, "math_expression"))
+                    if (const QString error = Equations::instance().error(equation->text); !error.isEmpty())
+                        return QString("line %1: %2").arg(step.line).arg(error);
+    return {};
+}
+
 int check(const Options &options, const Scene &scene) {
+    // Reading the scene asked Typst for its equations.
+    Equations::instance().finish();
+    if (const QString error = equationProblem(scene); !error.isEmpty())
+        return fail(error);
     QJsonArray steps;
     for (const Step &step : scene.steps)
         if (step.timed() || !step.understood) {
@@ -162,12 +177,8 @@ int frame(const Options &options, const QString &source, Scene scene) {
     // Reading the scene asked Typst for its equations; they are in the next.
     Equations::instance().finish();
     scene = Scene::read(source, options.scene);
-    for (const Step &step : scene.steps)
-        if (step.kind == Step::Define)
-            if (const Py::Node *root = chainRoot(step.node); root && root->isCall("MathTypst"))
-                if (const Py::Node *equation = constructorArgument(*root, "math_expression"))
-                    if (const QString error = Equations::instance().error(equation->text); !error.isEmpty())
-                        return fail(QString("line %1: %2").arg(step.line).arg(error));
+    if (const QString error = equationProblem(scene); !error.isEmpty())
+        return fail(error);
     if (options.at > scene.duration + 1e-6)
         print(stderr, QString("omanim: %1 s is past the end (%2 s); drawing the end").arg(seconds(options.at), seconds(scene.duration)));
     // The same sizes Manim uses for l, m, h and k, so a frame can be the film's.
@@ -196,6 +207,9 @@ int render(const Options &options, const QString &source, const Scene &scene) {
     const QString format = QFileInfo(options.output).suffix().toLower();
     if (!QStringList{"mp4", "gif", "mov", "png"}.contains(format))
         return fail("render needs -o <file> ending in .mp4, .gif, .mov or .png");
+    // Better said now than after Manim has rendered it all.
+    if (!QFileInfo(options.output).absoluteDir().exists())
+        return fail("there is no folder " + QFileInfo(options.output).absolutePath());
     Manim manim;
     if (!manim.installed())
         return fail("Manim isn't installed: uv tool install --with typst manim");
