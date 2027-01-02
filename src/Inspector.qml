@@ -350,8 +350,10 @@ Item {
                 wrapMode: Text.Wrap
                 color: theme.secondary
                 font.pixelSize: theme.textSize + 1
-                text: (inspector.what.why || "") !== ""
-                    ? qsTr("The canvas can't show all of this step. Preview it with Manim to see it.") + "\n" + inspector.what.why
+                // The reason comes as the command line says it, after a dash; here it is a sentence of its own.
+                readonly property string why: inspector.what.why || ""
+                text: why !== "" && !why.startsWith("the canvas can't")
+                    ? qsTr("The canvas can't show all of this step. Preview it with Manim to see it.") + "\n" + why.charAt(0).toUpperCase() + why.slice(1) + "."
                     : qsTr("The canvas can't show all of this step. Preview it with Manim to see it.")
             }
             Field {

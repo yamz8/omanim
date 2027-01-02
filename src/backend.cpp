@@ -569,7 +569,8 @@ QVariantMap Backend::properties() const {
         {"Circle", {"radius"}},   {"Dot", {"radius"}},        {"Square", {"side_length"}},      {"Rectangle", {"width", "height"}},
         {"Triangle", {"radius"}}, {"Star", {"n", "outer_radius"}}, {"Text", {"text", "font_size"}}, {"MathTypst", {"math_expression", "font_size"}},
         {"Ellipse", {"width", "height"}}, {"Line", {}}, {"Arrow", {}}, {"Vector", {}},
-        {"Polygon", {}}, {"Arc", {"radius", "start_angle", "angle"}},
+        // An arc's own angle would share its name with how far it is turned.
+        {"Polygon", {}}, {"Arc", {"radius", "start_angle"}},
         {"Axes", {"x_range", "y_range", "x_length", "y_length"}}, {"NumberPlane", {"x_range", "y_range"}}, {"plot", {"function", "x_range"}},
     };
     static const QHash<QString, QString> ranges{{"Axesx_range", "-7, 7, 1"}, {"Axesy_range", "-4, 4, 1"},
@@ -599,7 +600,7 @@ QVariantMap Backend::properties() const {
             // A graph is as wide as its axes unless it says.
             if (!node && object.kind == "plot") {
                 const Object axes = m_world.objects.value(root->children[0].children[0].text);
-                value = QLocale::c().toString(axes.range.x(), 'g', 6) + ", " + QLocale::c().toString(axes.range.y(), 'g', 6);
+                value = QString::number(std::round(axes.range.x() * 100) / 100) + ", " + QString::number(std::round(axes.range.y() * 100) / 100);
             }
             fields << QVariantMap{{"key", key}, {"value", value}, {"text", key == "function"}, {"plain", true}};
             continue;

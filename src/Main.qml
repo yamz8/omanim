@@ -1075,6 +1075,14 @@ ApplicationWindow {
         objectName: "help"
         heading: qsTr("Shortcuts")
         Flickable {
+            // The keys that opened it close it: a sheet keeps them from the window.
+            focus: true
+            Keys.onPressed: event => {
+                if (event.text === "?" || event.key === Qt.Key_F1) {
+                    help.close()
+                    event.accepted = true
+                }
+            }
             readonly property bool long_: keysGrid.implicitHeight > win.height - 130
             implicitWidth: keysGrid.implicitWidth + (long_ ? 16 : 0)
             implicitHeight: Math.min(keysGrid.implicitHeight, win.height - 130)
